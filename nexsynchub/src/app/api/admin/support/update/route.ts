@@ -478,52 +478,64 @@ export async function PATCH(
         }
 
         // 🔥 Emit realtime ticket update
-        const socketUrl = process.env.SOCKET_SERVER_URL || process.env.NEXT_PUBLIC_SOCKET_URL || "http://localhost:4000";
-        await fetch(
-            `${socketUrl}/emit`,
-            {
+        const socketUrl =
+            process.env.SOCKET_SERVER_URL ||
+            process.env.NEXT_PUBLIC_SOCKET_URL;
 
-                method: "POST",
+        if (socketUrl) {
+            try {
+                await fetch(
+                    `${socketUrl}/emit`,
+                    {
 
-                headers: {
+                        method: "POST",
 
-                    "Content-Type":
-                        "application/json",
+                        headers: {
 
-                },
+                            "Content-Type":
+                                "application/json",
 
-                body:
-                    JSON.stringify({
+                        },
 
-                        channelId:
-                            "admin_global",
+                        body:
+                            JSON.stringify({
 
-                        event:
-                            "support_ticket_updated",
+                                channelId:
+                                    "admin_global",
 
-                        data:
-                            ticket,
+                                event:
+                                    "support_ticket_updated",
 
-                    }),
+                                data:
+                                    ticket,
 
+                            }),
+
+                    }
+                );
+
+                // Emit to specific user
+                await fetch(
+                    `${socketUrl}/emit`,
+                    {
+                        method: "POST",
+                        headers: {
+                            "Content-Type": "application/json",
+                        },
+                        body: JSON.stringify({
+                            channelId: ticket?.user?._id?.toString() || ticket?.user?.toString(),
+                            event: "support_ticket_updated",
+                            data: ticket,
+                        }),
+                    }
+                );
+            } catch (socketError) {
+                console.error(
+                    "ADMIN SUPPORT UPDATE REALTIME ERROR:",
+                    socketError
+                );
             }
-        );
-        
-        // Emit to specific user
-        await fetch(
-            `${socketUrl}/emit`,
-            {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                },
-                body: JSON.stringify({
-                    channelId: ticket?.user?._id?.toString() || ticket?.user?.toString(),
-                    event: "support_ticket_updated",
-                    data: ticket,
-                }),
-            }
-        );
+        }
 
         return NextResponse.json({
 

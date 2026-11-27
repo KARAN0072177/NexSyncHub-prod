@@ -480,35 +480,48 @@ export async function POST(
         });
 
         // 🔥 Emit realtime support ticket
-        await fetch(
-            "http://localhost:4000/emit",
-            {
+        const socketServerUrl =
+            process.env.SOCKET_SERVER_URL ||
+            process.env.NEXT_PUBLIC_SOCKET_URL;
 
-                method: "POST",
+        if (socketServerUrl) {
+            try {
+                await fetch(
+                    `${socketServerUrl}/emit`,
+                    {
 
-                headers: {
+                        method: "POST",
 
-                    "Content-Type":
-                        "application/json",
+                        headers: {
 
-                },
+                            "Content-Type":
+                                "application/json",
 
-                body:
-                    JSON.stringify({
+                        },
 
-                        channelId:
-                            "admin_global",
+                        body:
+                            JSON.stringify({
 
-                        event:
-                            "support_ticket_created",
+                                channelId:
+                                    "admin_global",
 
-                        data:
-                            ticket,
+                                event:
+                                    "support_ticket_created",
 
-                    }),
+                                data:
+                                    ticket,
 
+                            }),
+
+                    }
+                );
+            } catch (socketError) {
+                console.error(
+                    "SUPPORT CREATE REALTIME ERROR:",
+                    socketError
+                );
             }
-        );
+        }
 
         return NextResponse.json({
 
