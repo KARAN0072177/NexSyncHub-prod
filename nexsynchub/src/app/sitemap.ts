@@ -2,7 +2,18 @@ import { MetadataRoute } from "next";
 
 export default function sitemap(): MetadataRoute.Sitemap {
   const baseUrl = "https://nexsynchub.com";
-  const routes = ["", "/about", "/features", "/pricing", "/support-center"];
+  const routes = [
+    "",
+    "/about",
+    "/features",
+    "/pricing",
+    "/support-center",
+    "/terms",
+    "/privacy",
+    "/cookies",
+    "/data-safety",
+    "/dpa",
+  ];
 
   return routes.map((route) => ({
     url: `${baseUrl}${route}`,
