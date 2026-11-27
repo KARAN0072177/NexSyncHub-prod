@@ -160,6 +160,11 @@ export default withAuth(
           pathname === "/about" ||
           pathname === "/pricing" ||
           pathname === "/support-center" ||
+          pathname === "/terms" ||
+          pathname === "/privacy" ||
+          pathname === "/cookies" ||
+          pathname === "/data-safety" ||
+          pathname === "/dpa" ||
           pathname === "/maintenance" ||
           pathname === "/" ||
           pathname === "/sitemap.xml" ||

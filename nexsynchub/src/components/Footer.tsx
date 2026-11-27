@@ -425,10 +425,11 @@ export default function Footer() {
                 title: "Legal",
                 icon: Scale,
                 links: [
-                  { name: "Privacy Protocol", href: "/privacy" },
-                  { name: "Terms of Use", href: "/terms" },
-                  { name: "Cookie Schema", href: "/cookies" },
-                  { name: "DPA Agreement", href: "/dpa" },
+                  { name: "Terms & Conditions", href: "/terms" },
+                  { name: "Privacy Policy", href: "/privacy" },
+                  { name: "Cookie Policy", href: "/cookies" },
+                  { name: "Data Safety", href: "/data-safety" },
+                  { name: "Data Processing (DPA)", href: "/dpa" },
                 ],
               },
             ].map((section) => (
