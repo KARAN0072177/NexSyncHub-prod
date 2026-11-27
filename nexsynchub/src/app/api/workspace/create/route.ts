@@ -96,35 +96,48 @@ export async function POST(req: Request) {
         });
 
       // 🔥 Emit realtime moderation event
-      await fetch(
-        "http://localhost:4000/emit",
-        {
+      const socketServerUrl =
+        process.env.SOCKET_SERVER_URL ||
+        process.env.NEXT_PUBLIC_SOCKET_URL;
 
-          method: "POST",
+      if (socketServerUrl) {
+        try {
+          await fetch(
+            `${socketServerUrl}/emit`,
+            {
 
-          headers: {
+              method: "POST",
 
-            "Content-Type":
-              "application/json",
+              headers: {
 
-          },
+                "Content-Type":
+                  "application/json",
 
-          body:
-            JSON.stringify({
+              },
 
-              channelId:
-                "admin_global",
+              body:
+                JSON.stringify({
 
-              event:
-                "admin_security_log_created",
+                  channelId:
+                    "admin_global",
 
-              data:
-                securityLog,
+                  event:
+                    "admin_security_log_created",
 
-            }),
+                  data:
+                    securityLog,
 
+                }),
+
+            }
+          );
+        } catch (socketError) {
+          console.error(
+            "WORKSPACE CREATE REALTIME ERROR:",
+            socketError
+          );
         }
-      );
+      }
 
       return NextResponse.json(
 
