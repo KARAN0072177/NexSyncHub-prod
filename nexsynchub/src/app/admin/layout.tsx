@@ -43,6 +43,12 @@ const T = {
     redLo: "rgba(239,68,68,0.10)",
 };
 
+type AdminSessionUserFields = {
+    username?: string | null;
+    avatar?: string | null;
+    role?: string | null;
+};
+
 function AdminUserMenu() {
     const { data: session, status } = useSession();
     const router = useRouter();
@@ -63,10 +69,11 @@ function AdminUserMenu() {
 
     if (status === "loading" || !session) return null;
 
-    const username = session.user?.username || session.user?.name || "Admin";
-    const email = session.user?.email || "";
-    const role = (session.user as any)?.role === "super_admin" ? "Super Admin" : "Admin";
-    const avatarUrl = session.user?.image || (session.user as any)?.avatar;
+    const sessionUser = session.user as (typeof session.user & AdminSessionUserFields);
+    const username = sessionUser.username || sessionUser.name || "Admin";
+    const email = sessionUser.email || "";
+    const role = sessionUser.role === "super_admin" ? "Super Admin" : "Admin";
+    const avatarUrl = sessionUser.image || sessionUser.avatar;
     const initials = username.slice(0, 2).toUpperCase();
 
     return (
@@ -163,15 +170,13 @@ export default function AdminLayout({
 }) {
 
     const pathname = usePathname();
-    const router = useRouter();
 
     const {
         data: session,
     } = useSession();
 
     const isSuperAdmin =
-
-        (session?.user as any)
+        (session?.user as (NonNullable<typeof session>["user"] & AdminSessionUserFields) | undefined)
             ?.role ===
         "super_admin";
 
@@ -300,6 +305,7 @@ export default function AdminLayout({
             <Link
                 key={link.href}
                 href={link.href}
+                prefetch={true}
                 className="relative w-full flex items-center gap-3 pl-3 pr-8 py-3 rounded-xl text-sm font-semibold transition-all group hover:bg-white/5 cursor-pointer"
                 style={active ? { background: T.accentLo, color: T.accent, border: `1px solid ${T.accentMd}` } : { background: "transparent", color: T.muted, border: "1px solid transparent" }}
             >
@@ -322,9 +328,8 @@ export default function AdminLayout({
     };
 
     return (
-        <div className="h-screen overflow-hidden flex text-white" style={{ background: "linear-gradient(135deg, #030712 0%, #080C17 100%)", fontFamily: "'DM Sans', sans-serif" }}>
+        <div className="h-screen overflow-hidden flex text-white" style={{ background: "linear-gradient(135deg, #030712 0%, #080C17 100%)", fontFamily: "var(--font-dm-sans), sans-serif" }}>
             <style>{`
-                @import url('https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700;800&family=DM+Sans:opsz,wght@9..40,300;9..40,400;9..40,500;9..40,600&display=swap');
                 ::-webkit-scrollbar { width:4px; }
                 ::-webkit-scrollbar-track { background:transparent; }
                 ::-webkit-scrollbar-thumb { background:rgba(255,255,255,0.08); border-radius:4px; }
@@ -358,7 +363,7 @@ export default function AdminLayout({
                             </div>
 
                             <div>
-                                <h1 className="font-bold text-lg tracking-tight" style={{ fontFamily: "'Sora', sans-serif" }}>
+                                <h1 className="font-bold text-lg tracking-tight" style={{ fontFamily: "var(--font-sora), sans-serif" }}>
                                     NexSyncHub
                                 </h1>
 
@@ -369,7 +374,7 @@ export default function AdminLayout({
 
                         </div>
 
-                        <Link href="/admin/settings" className="p-2 -mr-2 rounded-xl hover:bg-white/5 transition-colors cursor-pointer text-gray-400 hover:text-white" title="Admin Settings">
+                        <Link href="/admin/platform-settings" prefetch={true} className="p-2 -mr-2 rounded-xl hover:bg-white/5 transition-colors cursor-pointer text-gray-400 hover:text-white" title="Platform Settings">
                             <Settings size={18} />
                         </Link>
                     </div>
@@ -427,14 +432,15 @@ export default function AdminLayout({
                     }
 
                     <div className="mt-6 pt-4 border-t" style={{ borderColor: T.borderHi }}>
-                        <button
-                            onClick={() => router.push("/")}
+                        <Link
+                            href="/"
+                            prefetch={true}
                             className="relative w-full flex items-center gap-3 pl-3 pr-8 py-3 rounded-xl text-sm font-semibold transition-all group hover:bg-white/5 cursor-pointer text-left"
                             style={{ background: "transparent", color: T.muted, border: "1px solid transparent" }}
                         >
                             <Home size={18} className="opacity-70 group-hover:opacity-100 transition-opacity" />
                             <span className="transition-colors group-hover:text-white">Home</span>
-                        </button>
+                        </Link>
                     </div>
 
                 </nav>

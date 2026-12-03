@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Hash, Loader2 } from "lucide-react";
 
@@ -22,9 +22,13 @@ export default function WorkspaceClient({
 }: {
   workspaceId: string;
 }) {
-  const [channels, setChannels] = useState<WorkspaceChannel[]>([]);
-  const [selectedChannel, setSelectedChannel] =
-    useState<WorkspaceChannel | null>(null);
+  const [channelState, setChannelState] = useState<{
+    workspaceId: string;
+    channels: WorkspaceChannel[];
+  }>({
+    workspaceId: "",
+    channels: [],
+  });
   const searchParams = useSearchParams();
   const queryChannelId = searchParams.get("channel");
 
@@ -32,21 +36,18 @@ export default function WorkspaceClient({
     let cancelled = false;
 
     const fetchChannels = async () => {
-      const res = await fetch(`/api/channel/list?workspaceId=${workspaceId}`);
-      const data = (await res.json()) as ChannelListResponse;
+      try {
+        const res = await fetch(`/api/channel/list?workspaceId=${workspaceId}`);
+        const data = (await res.json()) as ChannelListResponse;
 
-      if (!res.ok || cancelled) return;
+        if (!res.ok || cancelled) return;
 
-      const nextChannels = data.channels || [];
-
-      setChannels(nextChannels);
-
-      if (nextChannels.length > 0) {
-        const found = nextChannels.find(
-          (channel) => channel._id === queryChannelId
-        );
-
-        setSelectedChannel(found || nextChannels[0]);
+        setChannelState({
+          workspaceId,
+          channels: data.channels || [],
+        });
+      } catch (err) {
+        console.error(err);
       }
     };
 
@@ -55,12 +56,49 @@ export default function WorkspaceClient({
     return () => {
       cancelled = true;
     };
-  }, [workspaceId, queryChannelId]);
+  }, [workspaceId]);
+
+  useEffect(() => {
+    const handleChannelCreated = (event: Event) => {
+      const created = (
+        event as CustomEvent<{ channel?: WorkspaceChannel }>
+      ).detail?.channel;
+      if (!created?._id) return;
+
+      setChannelState((prev) => {
+        if (prev.workspaceId !== workspaceId) return prev;
+        if (prev.channels.some((ch) => ch._id === created._id)) return prev;
+        return {
+          ...prev,
+          channels: [...prev.channels, created],
+        };
+      });
+    };
+
+    window.addEventListener("channel-created", handleChannelCreated);
+    return () => {
+      window.removeEventListener("channel-created", handleChannelCreated);
+    };
+  }, [workspaceId]);
+
+  const loading = channelState.workspaceId !== workspaceId;
+  const channels = useMemo(
+    () => (channelState.workspaceId === workspaceId ? channelState.channels : []),
+    [channelState, workspaceId]
+  );
+
+  const selectedChannel = useMemo(() => {
+    if (!channels.length) return null;
+    if (queryChannelId) {
+      return channels.find((channel) => channel._id === queryChannelId) || channels[0];
+    }
+    return channels[0];
+  }, [channels, queryChannelId]);
 
   if (!selectedChannel) {
     return (
       <div className="flex items-center justify-center h-full">
-        {channels.length === 0 ? (
+        {!loading && channels.length === 0 ? (
           <div className="text-center p-8 rounded-2xl bg-gray-900/50 border border-gray-800">
             <Hash className="w-10 h-10 text-gray-600 mx-auto mb-3" />
             <p className="text-gray-400">No channels found</p>

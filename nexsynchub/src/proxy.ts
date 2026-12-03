@@ -55,6 +55,7 @@ function getCanonicalRedirect(req: NextRequest): NextResponse | null {
 }
 
 const MAINTENANCE_CACHE_TTL_MS = 15_000;
+const MAINTENANCE_READ_TIMEOUT_MS = 1_500;
 
 const redis =
   process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN
@@ -68,41 +69,66 @@ let maintenanceCache: {
   value: boolean;
   expiresAt: number;
 } | null = null;
+let maintenanceRefreshPromise: Promise<boolean> | null = null;
 
-async function getMaintenanceMode() {
-  const now = Date.now();
-
-  if (maintenanceCache && maintenanceCache.expiresAt > now) {
-    return maintenanceCache.value;
-  }
-
+async function refreshMaintenanceMode() {
   if (!redis) {
     return false;
   }
 
-  try {
-    const rawMaintenance = await redis.get("maintenance_mode");
-    const value = rawMaintenance === true || rawMaintenance === "true";
-
-    maintenanceCache = {
-      value,
-      expiresAt: now + MAINTENANCE_CACHE_TTL_MS,
-    };
-
-    return value;
-  } catch (error) {
-    console.error("MAINTENANCE MODE READ ERROR:", error);
-    return maintenanceCache?.value ?? false;
+  if (maintenanceRefreshPromise) {
+    return maintenanceRefreshPromise;
   }
+
+  maintenanceRefreshPromise = (async () => {
+    try {
+      const rawMaintenance = await Promise.race([
+        redis.get("maintenance_mode"),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("Maintenance read timeout")), MAINTENANCE_READ_TIMEOUT_MS)
+        ),
+      ]);
+      const value = rawMaintenance === true || rawMaintenance === "true";
+
+      maintenanceCache = {
+        value,
+        expiresAt: Date.now() + MAINTENANCE_CACHE_TTL_MS,
+      };
+
+      return value;
+    } catch (error) {
+      console.error("MAINTENANCE MODE READ ERROR:", error);
+      return maintenanceCache?.value ?? false;
+    } finally {
+      maintenanceRefreshPromise = null;
+    }
+  })();
+
+  return maintenanceRefreshPromise;
+}
+
+async function getMaintenanceMode(event?: NextFetchEvent) {
+  const now = Date.now();
+
+  if (maintenanceCache) {
+    if (maintenanceCache.expiresAt <= now) {
+      const refresh = refreshMaintenanceMode();
+      event?.waitUntil(refresh);
+    }
+
+    return maintenanceCache.value;
+  }
+
+  return refreshMaintenanceMode();
 }
 
 const authProxy = withAuth(
-  async function handleAuthenticatedRequest(req) {
+  async function handleAuthenticatedRequest(req, event) {
     const token = req.nextauth.token;
     const role = token?.role as string;
     const pathname = req.nextUrl.pathname;
 
-    const isMaintenance = await getMaintenanceMode();
+    const isMaintenance = await getMaintenanceMode(event);
 
     // 1. Generate a cryptographically random UUID and convert to base64
     const nonce = btoa(crypto.randomUUID());

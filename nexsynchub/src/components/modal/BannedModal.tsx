@@ -35,10 +35,6 @@ export default function BannedModal({
     <AnimatePresence>
       {open && (
         <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4">
-          {/* Fonts Injection (if not already globally loaded) */}
-          <style>{`
-            @import url('https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600&display=swap');
-          `}</style>
 
           {/* Backdrop */}
           <motion.div
@@ -67,12 +63,12 @@ export default function BannedModal({
                 <ShieldAlert size={28} style={{ color: T.rose }} />
               </div>
 
-              <h2 className="text-2xl sm:text-3xl font-bold text-white mb-2" style={{ fontFamily: "'Sora', sans-serif" }}>Action Required</h2>
-              <p className="text-sm leading-relaxed mb-8" style={{ color: T.muted, fontFamily: "'DM Sans', sans-serif" }}>
+              <h2 className="text-2xl sm:text-3xl font-bold text-white mb-2" style={{ fontFamily: "var(--font-sora), sans-serif" }}>Action Required</h2>
+              <p className="text-sm leading-relaxed mb-8" style={{ color: T.muted, fontFamily: "var(--font-dm-sans), sans-serif" }}>
                 Your account has been restricted due to policy violations.
               </p>
 
-              <div className="w-full space-y-3" style={{ fontFamily: "'DM Sans', sans-serif" }}>
+              <div className="w-full space-y-3" style={{ fontFamily: "var(--font-dm-sans), sans-serif" }}>
                 {/* Reason Detail */}
                 <div className="flex items-start gap-3 p-4 rounded-2xl text-left transition-colors hover:bg-white/5" style={{ background: "rgba(255,255,255,0.02)", border: `1px solid rgba(255,255,255,0.05)` }}>
                   <AlertOctagon size={18} className="mt-0.5 shrink-0" style={{ color: T.rose }} />

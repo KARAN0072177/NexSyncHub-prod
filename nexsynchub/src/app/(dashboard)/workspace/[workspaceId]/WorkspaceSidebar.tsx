@@ -5,10 +5,10 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { useSession } from "next-auth/react";
 
 import {
-    useRouter,
     usePathname,
     useSearchParams,
 } from "next/navigation";
@@ -67,9 +67,11 @@ type SocketMessage = {
 export default function WorkspaceSidebar({
     workspaceId,
     role,
+    initialWorkspace = null,
 }: {
     workspaceId: string;
     role: string;
+    initialWorkspace?: WorkspaceSummary | null;
 }) {
 
     const [channels, setChannels] =
@@ -89,12 +91,16 @@ export default function WorkspaceSidebar({
     const [isCreating, setIsCreating] =
         useState(false);
 
-    const [workspace, setWorkspace] =
-        useState<WorkspaceSummary | null>(null);
+    const [fetchedWorkspace, setFetchedWorkspace] =
+        useState<{ workspaceId: string; data: WorkspaceSummary } | null>(null);
+
+    const workspace =
+        initialWorkspace ??
+        (fetchedWorkspace?.workspaceId === workspaceId
+            ? fetchedWorkspace.data
+            : null);
 
     const pathname = usePathname();
-
-    const router = useRouter();
 
     const searchParams =
         useSearchParams();
@@ -117,8 +123,9 @@ export default function WorkspaceSidebar({
         return sender._id || sender.id || null;
     }, []);
 
-    // 🔥 Fetch channels
+    // 🔥 Fetch channels & unread counts (skip redundant workspace fetch when server provided it)
     useEffect(() => {
+        let cancelled = false;
 
         const fetchChannels =
             async () => {
@@ -134,17 +141,19 @@ export default function WorkspaceSidebar({
                     fetch(
                         `/api/channel/unread-counts?workspaceId=${workspaceId}`
                     ),
-                    fetch(
-                        `/api/workspace/${workspaceId}`
-                    ),
+                    initialWorkspace
+                        ? Promise.resolve(null)
+                        : fetch(`/api/workspace/${workspaceId}`),
                 ]);
+
+                if (cancelled) return;
 
                 const data =
                     await res.json() as {
                         channels?: WorkspaceChannel[];
                     };
 
-                if (res.ok) {
+                if (res.ok && !cancelled) {
                     setChannels(data.channels || []);
                 }
 
@@ -152,25 +161,33 @@ export default function WorkspaceSidebar({
                 const unreadData =
                     await unreadRes.json();
 
-                if (unreadRes.ok) {
+                if (unreadRes.ok && !cancelled) {
                     setUnreadCounts(
                         unreadData.unreadCounts
                     );
                 }
 
-                // 🔥 Fetch workspace details
-                if (wsRes.ok) {
+                // 🔥 Fetch workspace details only when not passed from server
+                if (wsRes && wsRes.ok && !cancelled) {
                     const wsData = await wsRes.json() as {
                         workspace?: WorkspaceSummary;
                     };
-                    setWorkspace(wsData.workspace || null);
+                    if (wsData.workspace) {
+                        setFetchedWorkspace({
+                            workspaceId,
+                            data: wsData.workspace,
+                        });
+                    }
                 }
 
             };
 
         fetchChannels();
 
-    }, [workspaceId]);
+        return () => {
+            cancelled = true;
+        };
+    }, [workspaceId, initialWorkspace]);
 
     // 🔥 Listen for read updates
     useEffect(() => {
@@ -351,6 +368,12 @@ export default function WorkspaceSidebar({
                     data.channel,
                 ]);
 
+                window.dispatchEvent(
+                    new CustomEvent("channel-created", {
+                        detail: { channel: data.channel },
+                    })
+                );
+
                 setChannelName("");
 
                 setShowModal(false);
@@ -376,7 +399,7 @@ export default function WorkspaceSidebar({
                     borderRight: `1px solid ${T.border}`,
                     backdropFilter: "blur(24px)",
                     WebkitBackdropFilter: "blur(24px)",
-                    fontFamily: "'DM Sans', sans-serif"
+                    fontFamily: "var(--font-dm-sans), sans-serif"
                 }}
             >
 
@@ -404,7 +427,7 @@ export default function WorkspaceSidebar({
                                 </div>
                             )}
                             <h1
-                                className="font-bold text-white truncate text-lg tracking-tight" style={{ fontFamily: "'Sora', sans-serif" }}
+                                className="font-bold text-white truncate text-lg tracking-tight" style={{ fontFamily: "var(--font-sora), sans-serif" }}
                             >
                                 {workspace?.name || "Workspace"}
                             </h1>
@@ -412,22 +435,23 @@ export default function WorkspaceSidebar({
 
                         <div className="flex items-center gap-1 shrink-0">
 
-                            <button
-                                onClick={() =>
-                                    router.push(
-                                        "/dashboard/browse"
-                                    )
-                                }
+                            <Link
+                                href="/dashboard/browse"
+                                prefetch={true}
                                 className="p-2 rounded-xl transition-all hover:bg-white/5 cursor-pointer" style={{ color: T.muted }}
+                                title="Browse Workspaces"
                             >
                                 <Globe size={16} />
-                            </button>
+                            </Link>
 
-                            <button
+                            <Link
+                                href={`/workspace/${workspaceId}/settings`}
+                                prefetch={true}
                                 className="p-2 rounded-xl transition-all hover:bg-white/5 cursor-pointer" style={{ color: T.muted }}
+                                title="Workspace Settings"
                             >
                                 <Settings size={16} />
-                            </button>
+                            </Link>
 
                         </div>
 
@@ -492,21 +516,16 @@ export default function WorkspaceSidebar({
 
                                 return (
 
-                                    <button
+                                    <Link
                                         key={ch._id}
-
-                                        onClick={() =>
-                                        {
+                                        href={`/workspace/${workspaceId}?channel=${ch._id}`}
+                                        prefetch={true}
+                                        onClick={() => {
                                             setUnreadCounts((prev) => ({
                                                 ...prev,
                                                 [ch._id]: 0,
                                             }));
-                                            router.push(
-                                                `/workspace/${workspaceId}?channel=${ch._id}`
-                                            );
-                                        }
-                                        }
-
+                                        }}
                                         className="relative w-full flex items-center gap-3 pl-3 pr-8 py-2.5 rounded-xl text-sm font-semibold transition-all group hover:bg-white/5 cursor-pointer"
                                         style={isActive ? { background: T.accentLo, color: T.accent, border: `1px solid ${T.accentMd}` } : { background: "transparent", color: T.muted, border: "1px solid transparent" }}
                                     >
@@ -548,7 +567,7 @@ export default function WorkspaceSidebar({
 
                                         </div>
 
-                                    </button>
+                                    </Link>
 
                                 );
 
@@ -578,25 +597,20 @@ export default function WorkspaceSidebar({
                                 return (
                                     <>
                             {/* Home (Full Page Escape) */}
-                            <button
-                                onClick={() =>
-                                    router.push("/")
-                                }
+                            <Link
+                                href="/"
+                                prefetch={true}
                                 className="relative w-full flex items-center gap-3 pl-3 pr-8 py-2.5 rounded-xl text-sm font-semibold transition-all group hover:bg-white/5 cursor-pointer"
                                 style={{ background: "transparent", color: T.muted, border: "1px solid transparent" }}
                             >
                                 <Home size={16} className="opacity-70 group-hover:opacity-100 transition-opacity" />
                                 <span className="transition-colors group-hover:text-white">Home</span>
-                            </button>
+                            </Link>
 
                             {/* Tasks */}
-                            <button
-                                onClick={() =>
-                                    router.push(
-                                        `/workspace/${workspaceId}/tasks`
-                                    )
-                                }
-
+                            <Link
+                                href={`/workspace/${workspaceId}/tasks`}
+                                prefetch={true}
                                 className="relative w-full flex items-center gap-3 pl-3 pr-8 py-2.5 rounded-xl text-sm font-semibold transition-all group hover:bg-white/5 cursor-pointer"
                                 style={isTasksActive ? { background: T.accentLo, color: T.accent, border: `1px solid ${T.accentMd}` } : { background: "transparent", color: T.muted, border: "1px solid transparent" }}
                             >
@@ -616,16 +630,12 @@ export default function WorkspaceSidebar({
 
                                 <span className="transition-colors group-hover:text-white" style={isTasksActive ? { color: T.text } : {}}>Tasks</span>
 
-                            </button>
+                            </Link>
 
                             {/* Members */}
-                            <button
-                                onClick={() =>
-                                    router.push(
-                                        `/workspace/${workspaceId}/members`
-                                    )
-                                }
-
+                            <Link
+                                href={`/workspace/${workspaceId}/members`}
+                                prefetch={true}
                                 className="relative w-full flex items-center gap-3 pl-3 pr-8 py-2.5 rounded-xl text-sm font-semibold transition-all group hover:bg-white/5 cursor-pointer"
                                 style={isMembersActive ? { background: T.accentLo, color: T.accent, border: `1px solid ${T.accentMd}` } : { background: "transparent", color: T.muted, border: "1px solid transparent" }}
                             >
@@ -643,16 +653,12 @@ export default function WorkspaceSidebar({
 
                                 <span className="transition-colors group-hover:text-white" style={isMembersActive ? { color: T.text } : {}}>Members</span>
 
-                            </button>
+                            </Link>
 
                             {/* Activity */}
-                            <button
-                                onClick={() =>
-                                    router.push(
-                                        `/workspace/${workspaceId}/activity`
-                                    )
-                                }
-
+                            <Link
+                                href={`/workspace/${workspaceId}/activity`}
+                                prefetch={true}
                                 className="relative w-full flex items-center gap-3 pl-3 pr-8 py-2.5 rounded-xl text-sm font-semibold transition-all group hover:bg-white/5 cursor-pointer"
                                 style={isActivityActive ? { background: T.accentLo, color: T.accent, border: `1px solid ${T.accentMd}` } : { background: "transparent", color: T.muted, border: "1px solid transparent" }}
                             >
@@ -672,16 +678,12 @@ export default function WorkspaceSidebar({
 
                                 <span className="transition-colors group-hover:text-white" style={isActivityActive ? { color: T.text } : {}}>Activity</span>
 
-                            </button>
+                            </Link>
 
                             {/* Media Hub */}
-                            <button
-                                onClick={() =>
-                                    router.push(
-                                        `/workspace/${workspaceId}/files`
-                                    )
-                                }
-
+                            <Link
+                                href={`/workspace/${workspaceId}/files`}
+                                prefetch={true}
                                 className="relative w-full flex items-center gap-3 pl-3 pr-8 py-2.5 rounded-xl text-sm font-semibold transition-all group hover:bg-white/5 cursor-pointer"
                                 style={isMediaActive ? { background: T.accentLo, color: T.accent, border: `1px solid ${T.accentMd}` } : { background: "transparent", color: T.muted, border: "1px solid transparent" }}
                             >
@@ -701,17 +703,13 @@ export default function WorkspaceSidebar({
 
                                 <span className="transition-colors group-hover:text-white" style={isMediaActive ? { color: T.text } : {}}>Media Hub</span>
 
-                            </button>
+                            </Link>
 
                             {/* Settings - for everyone but members can't perform actions - only owners and admins can do */}
 
-                            <button
-                                onClick={() =>
-                                    router.push(
-                                        `/workspace/${workspaceId}/settings`
-                                    )
-                                }
-
+                            <Link
+                                href={`/workspace/${workspaceId}/settings`}
+                                prefetch={true}
                                 className="relative w-full flex items-center gap-3 pl-3 pr-8 py-2.5 rounded-xl text-sm font-semibold transition-all group hover:bg-white/5 cursor-pointer"
                                 style={isSettingsActive ? { background: T.accentLo, color: T.accent, border: `1px solid ${T.accentMd}` } : { background: "transparent", color: T.muted, border: "1px solid transparent" }}
                             >
@@ -731,7 +729,7 @@ export default function WorkspaceSidebar({
 
                                 <span className="transition-colors group-hover:text-white" style={isSettingsActive ? { color: T.text } : {}}>Settings</span>
 
-                            </button>
+                            </Link>
                                     </>
                                 );
                             })()}

@@ -4,15 +4,7 @@ import { redirect } from "next/navigation";
 
 import { connectDB } from "@/lib/db";
 
-import Membership from "@/models/Membership";
-
-import "@/models/Workspace";
-
-import {
-  Building2,
-  Shield,
-  User,
-} from "lucide-react";
+import { getCachedWorkspaceMembership } from "@/lib/permissions";
 
 import WorkspaceSidebar
   from "./WorkspaceSidebar";
@@ -55,13 +47,10 @@ export default async function WorkspaceLayout({
 
   // 🔐 Membership check
   const membership =
-    await Membership.findOne({
-
-      user: session.user.id,
-
-      workspace: workspaceId,
-
-    }).populate("workspace");
+    await getCachedWorkspaceMembership(
+      workspaceId,
+      session.user.id
+    );
 
   // ❌ Not member
   if (!membership) {
@@ -69,32 +58,28 @@ export default async function WorkspaceLayout({
   }
 
   const workspace =
-    membership.workspace as any;
-
-  const roleDisplay =
-    membership.role.charAt(0)
-      .toUpperCase() +
-    membership.role.slice(1);
-
-  const isAdmin =
-    membership.role === "admin";
+    membership.workspace;
 
   return (
 
     <div
       className="h-screen overflow-hidden"
-      style={{ background: "#030712", color: T.text, fontFamily: "'DM Sans', sans-serif" }}
+      style={{ background: "#030712", color: T.text, fontFamily: "var(--font-dm-sans), sans-serif" }}
     >
-      <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700;800&family=DM+Sans:opsz,wght@9..40,300;9..40,400;9..40,500;9..40,600&display=swap');
-      `}</style>
-
       <div className="flex h-full">
 
         {/* Sidebar */}
         <WorkspaceSidebar
           workspaceId={workspaceId}
           role={membership.role}
+          initialWorkspace={
+            workspace
+              ? {
+                  name: workspace.name,
+                  avatar: workspace.avatar ?? null,
+                }
+              : null
+          }
         />
 
         {/* Main Area */}

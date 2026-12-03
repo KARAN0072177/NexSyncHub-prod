@@ -25,6 +25,19 @@ const NEWSLETTER_PENDING_EMAIL_KEY =
 const NEWSLETTER_VERIFIED_EVENT_KEY =
   "nexsynchub:newsletter:verified";
 
+const IMPLEMENTED_PUBLIC_ROUTES = new Set([
+  "/",
+  "/about",
+  "/features",
+  "/pricing",
+  "/support-center",
+  "/terms",
+  "/privacy",
+  "/cookies",
+  "/data-safety",
+  "/dpa",
+]);
+
 function getInitialPendingEmail() {
   if (typeof window === "undefined") {
     return "";
@@ -443,6 +456,7 @@ export default function Footer() {
                     <li key={link.name}>
                       <Link
                         href={link.href}
+                        prefetch={IMPLEMENTED_PUBLIC_ROUTES.has(link.href) ? undefined : false}
                         className="group flex items-center gap-2 text-slate-400 hover:text-white transition-colors duration-200"
                       >
                         <span className="relative py-0.5">
@@ -490,6 +504,7 @@ export default function Footer() {
             {/* Infrastructure Health Capsule */}
             <Link 
               href="/status" 
+              prefetch={false}
               className="flex items-center gap-2.5 px-3.5 py-1.5 bg-emerald-500/[0.02] hover:bg-emerald-500/[0.05] border border-emerald-500/10 hover:border-emerald-500/20 rounded-full transition-all duration-300 backdrop-blur-md"
             >
               <span className="relative flex h-2 w-2">

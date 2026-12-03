@@ -1,7 +1,7 @@
 // src/providers/DesktopNotificationProvider.tsx
 "use client";
 
-import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
+import React, { createContext, useContext, useEffect, useState, useCallback, useSyncExternalStore } from "react";
 import { useSession } from "next-auth/react";
 import { socket } from "@/lib/socket";
 import {
@@ -12,8 +12,17 @@ import {
   playMentionChime,
   MentionNotificationPayload,
 } from "@/lib/client/desktop-notifications";
-import { Bell, BellRing, Volume2, VolumeX, X, Sparkles, CheckCircle2 } from "lucide-react";
+import { Bell, BellRing, Volume2, X, Sparkles, CheckCircle2 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
+
+export interface AppNotificationItem {
+  _id: string;
+  type?: string;
+  content: string;
+  link?: string;
+  isRead: boolean;
+  createdAt: string;
+}
 
 interface DesktopNotificationContextType {
   permission: NotificationPermission;
@@ -22,6 +31,10 @@ interface DesktopNotificationContextType {
   requestPermission: () => Promise<NotificationPermission>;
   testMentionAlert: () => void;
   toggleSound: () => void;
+  notifications: AppNotificationItem[];
+  unreadCount: number;
+  markNotificationRead: (notificationId: string) => Promise<void>;
+  markAllNotificationsRead: () => Promise<void>;
 }
 
 const DesktopNotificationContext = createContext<DesktopNotificationContextType>({
@@ -31,9 +44,15 @@ const DesktopNotificationContext = createContext<DesktopNotificationContextType>
   requestPermission: async () => "default",
   testMentionAlert: () => {},
   toggleSound: () => {},
+  notifications: [],
+  unreadCount: 0,
+  markNotificationRead: async () => {},
+  markAllNotificationsRead: async () => {},
 });
 
 export const useDesktopNotifications = () => useContext(DesktopNotificationContext);
+
+const subscribeNoop = () => () => {};
 
 export default function DesktopNotificationProvider({
   children,
@@ -41,64 +60,135 @@ export default function DesktopNotificationProvider({
   children: React.ReactNode;
 }) {
   const { data: session } = useSession();
-  const [permission, setPermission] = useState<NotificationPermission>("default");
-  const [isSupported, setIsSupported] = useState<boolean>(false);
-  const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
+  const isSupported = useSyncExternalStore(
+    subscribeNoop,
+    () => isNotificationSupported(),
+    () => false
+  );
+  const [permissionOverride, setPermissionOverride] = useState<NotificationPermission | null>(null);
+  const permission: NotificationPermission =
+    permissionOverride ?? (isSupported ? getNotificationPermission() : "default");
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
+    if (typeof window === "undefined") return true;
+    try {
+      return localStorage.getItem("nexsync_sound_muted") !== "true";
+    } catch {
+      return true;
+    }
+  });
   const [showPromptBanner, setShowPromptBanner] = useState<boolean>(false);
   const [justEnabled, setJustEnabled] = useState<boolean>(false);
+  const [notifStore, setNotifStore] = useState<{
+    userId: string;
+    items: AppNotificationItem[];
+    unread: number;
+  }>({
+    userId: "",
+    items: [],
+    unread: 0,
+  });
 
-  // Initialize Notification & Service Worker support
+  const activeUserId = session?.user?.id || "";
+  const notifications =
+    activeUserId && notifStore.userId === activeUserId ? notifStore.items : [];
+  const unreadCount =
+    activeUserId && notifStore.userId === activeUserId ? notifStore.unread : 0;
+
+  // Initialize Service Worker & delayed permission prompt
   useEffect(() => {
-    const supported = isNotificationSupported();
-    setIsSupported(supported);
+    if (!isSupported) return;
 
-    if (supported) {
-      const currentPerm = getNotificationPermission();
-      setPermission(currentPerm);
-
-      // Register Service Worker for push notifications & OS background integration
-      if ("serviceWorker" in navigator) {
-        navigator.serviceWorker
-          .register("/sw.js")
-          .then((reg) => {
-            console.log("NexSyncHub Notification Service Worker registered:", reg.scope);
-          })
-          .catch((err) => {
-            console.warn("Service Worker registration failed:", err);
-          });
-      }
-
-      // Check stored prompt dismissal
-      try {
-        const isDismissed = sessionStorage.getItem("nexsync_notif_prompt_dismissed") === "true";
-        if (currentPerm === "default" && !isDismissed) {
-          // Delay showing prompt slightly so it doesn't jarringly pop on initial render
-          const timer = setTimeout(() => setShowPromptBanner(true), 2500);
-          return () => clearTimeout(timer);
-        }
-      } catch {
-        // Ignore storage errors
-      }
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker
+        .register("/sw.js")
+        .then((reg) => {
+          console.log("NexSyncHub Notification Service Worker registered:", reg.scope);
+        })
+        .catch((err) => {
+          console.warn("Service Worker registration failed:", err);
+        });
     }
 
-    // Check sound preference
     try {
-      const muted = localStorage.getItem("nexsync_sound_muted") === "true";
-      setSoundEnabled(!muted);
+      const currentPerm = getNotificationPermission();
+      const isDismissed = sessionStorage.getItem("nexsync_notif_prompt_dismissed") === "true";
+      if (currentPerm === "default" && !isDismissed) {
+        const timer = setTimeout(() => setShowPromptBanner(true), 2500);
+        return () => clearTimeout(timer);
+      }
     } catch {
       // Ignore storage errors
     }
-  }, []);
+  }, [isSupported]);
 
-  // Connect socket and listen for mention notifications
+  // Fetch notifications once per signed-in user session
   useEffect(() => {
-    const userId = session?.user?.id;
-    if (!userId) return;
+    if (!activeUserId) {
+      return;
+    }
+
+    let cancelled = false;
+    const loadNotifications = async () => {
+      try {
+        const res = await fetch("/api/notification/list");
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as {
+          notifications?: AppNotificationItem[];
+          unreadCount?: number;
+        };
+        if (cancelled) return;
+        setNotifStore({
+          userId: activeUserId,
+          items: data.notifications || [],
+          unread: data.unreadCount || 0,
+        });
+      } catch (err) {
+        console.error(err);
+      }
+    };
+
+    loadNotifications();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeUserId]);
+
+  // Connect socket and listen for notifications
+  useEffect(() => {
+    if (!activeUserId) return;
 
     // Join user's personal channel on the socket server
-    socket.emit("join_channel", userId);
+    socket.emit("join_channel", activeUserId);
 
-    const handleNewNotification = (notification: MentionNotificationPayload) => {
+    const handleNewNotification = (
+      notification: MentionNotificationPayload & Partial<AppNotificationItem>
+    ) => {
+      if (notification?._id && notification?.content) {
+        setNotifStore((prev) => {
+          const baseItems = prev.userId === activeUserId ? prev.items : [];
+          const baseUnread = prev.userId === activeUserId ? prev.unread : 0;
+          if (baseItems.some((n) => n._id === notification._id)) {
+            return prev;
+          }
+          return {
+            userId: activeUserId,
+            items: [
+              {
+                _id: String(notification._id),
+                type: notification.type,
+                content: notification.content || "",
+                link: notification.link,
+                isRead: false,
+                createdAt: notification.createdAt || new Date().toISOString(),
+              },
+              ...baseItems,
+            ],
+            unread: baseUnread + 1,
+          };
+        });
+      }
+
       // Only trigger desktop alert and chime for mentions (per current scope)
       if (notification?.type === "mention") {
         triggerMentionAlert(notification, {
@@ -112,12 +202,52 @@ export default function DesktopNotificationProvider({
     return () => {
       socket.off("new_notification", handleNewNotification);
     };
-  }, [session, soundEnabled]);
+  }, [activeUserId, soundEnabled]);
+
+  const markNotificationRead = useCallback(async (notificationId: string) => {
+    try {
+      await fetch("/api/notification/read", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ notificationId }),
+      });
+      setNotifStore((prev) => {
+        let wasUnread = false;
+        const nextItems = prev.items.map((n) => {
+          if (n._id === notificationId) {
+            if (!n.isRead) wasUnread = true;
+            return { ...n, isRead: true };
+          }
+          return n;
+        });
+        return {
+          ...prev,
+          items: nextItems,
+          unread: wasUnread ? Math.max(prev.unread - 1, 0) : prev.unread,
+        };
+      });
+    } catch (err) {
+      console.error(err);
+    }
+  }, []);
+
+  const markAllNotificationsRead = useCallback(async () => {
+    try {
+      await fetch("/api/notification/read-all", { method: "PATCH" });
+      setNotifStore((prev) => ({
+        ...prev,
+        items: prev.items.map((n) => ({ ...n, isRead: true })),
+        unread: 0,
+      }));
+    } catch (err) {
+      console.error(err);
+    }
+  }, []);
 
   // Request browser permission
   const handleRequestPermission = useCallback(async (): Promise<NotificationPermission> => {
     const result = await requestNotificationPermission();
-    setPermission(result);
+    setPermissionOverride(result);
 
     if (result === "granted") {
       setJustEnabled(true);
@@ -192,6 +322,10 @@ export default function DesktopNotificationProvider({
         requestPermission: handleRequestPermission,
         testMentionAlert,
         toggleSound,
+        notifications,
+        unreadCount,
+        markNotificationRead,
+        markAllNotificationsRead,
       }}
     >
       {children}

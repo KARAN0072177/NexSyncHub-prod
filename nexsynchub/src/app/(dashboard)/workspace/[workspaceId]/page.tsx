@@ -6,7 +6,7 @@ import WorkspaceClient from "./WorkspaceClient";
 
 import { connectDB } from "@/lib/db";
 
-import Membership from "@/models/Membership";
+import { getCachedWorkspaceMembership } from "@/lib/permissions";
 
 export default async function WorkspacePage({
   params,
@@ -29,15 +29,12 @@ export default async function WorkspacePage({
 
   await connectDB();
 
-  // 🔐 Membership check
+  // 🔐 Membership check (deduplicated with WorkspaceLayout via React cache)
   const membership =
-    await Membership.findOne({
-
-      user: session.user.id,
-
-      workspace: workspaceId,
-
-    });
+    await getCachedWorkspaceMembership(
+      workspaceId,
+      session.user.id
+    );
 
   // ❌ Not member
   if (!membership) {
