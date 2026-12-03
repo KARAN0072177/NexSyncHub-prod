@@ -1,6 +1,33 @@
+import { cache } from "react";
 import Membership from "@/models/Membership";
+import "@/models/Workspace";
 
 import User from "@/models/User";
+
+export type CachedWorkspaceMembership = {
+  _id: string;
+  role: string;
+  workspace?: {
+    _id: string;
+    name?: string;
+    avatar?: string | null;
+  } | null;
+};
+
+export const getCachedWorkspaceMembership = cache(
+  async (
+    workspaceId: string,
+    userId: string
+  ): Promise<CachedWorkspaceMembership | null> => {
+    return await Membership.findOne({
+      workspace: workspaceId,
+      user: userId,
+    })
+      .select("role workspace")
+      .populate("workspace", "name avatar")
+      .lean<CachedWorkspaceMembership | null>();
+  }
+);
 
 // 🔥 Get workspace membership
 export async function getMembership(

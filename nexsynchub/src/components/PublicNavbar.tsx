@@ -46,6 +46,7 @@ export default function PublicNavbar() {
         {/* Logo */}
         <Link
           href="/"
+          prefetch={true}
           className="flex min-w-0 items-center gap-2 group"
         >
           <img
@@ -61,6 +62,7 @@ export default function PublicNavbar() {
               <Link
                 key={link.name}
                 href={link.href}
+                prefetch={true}
                 className={`relative flex items-center gap-2 px-4 py-2 rounded-full text-sm font-medium transition-all ${
                   isActive
                     ? "text-white"
@@ -86,6 +88,7 @@ export default function PublicNavbar() {
             isAdmin ? (
               <Link
                 href="/admin"
+                prefetch={true}
                 className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white text-black hover:bg-gray-200 transition-all text-sm font-semibold shadow-[0_0_20px_-5px_rgba(255,255,255,0.3)]"
               >
                 <Shield className="w-4 h-4" />
@@ -94,6 +97,7 @@ export default function PublicNavbar() {
             ) : (
               <Link
                 href="/dashboard"
+                prefetch={true}
                 className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white text-black hover:bg-gray-200 transition-all text-sm font-semibold shadow-[0_0_20px_-5px_rgba(255,255,255,0.3)]"
               >
                 <LayoutDashboard className="w-4 h-4" />
@@ -104,6 +108,7 @@ export default function PublicNavbar() {
             <>
               <Link
                 href="/login"
+                prefetch={true}
                 className="flex items-center gap-2 text-sm font-medium text-gray-300 hover:text-white transition-colors"
               >
                 <LogIn className="w-4 h-4" />
@@ -112,6 +117,7 @@ export default function PublicNavbar() {
 
               <Link
                 href="/register"
+                prefetch={true}
                 className="group flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 transition-all text-sm font-semibold text-white shadow-[0_0_20px_-5px_rgba(99,102,241,0.4)]"
               >
                 Get Started

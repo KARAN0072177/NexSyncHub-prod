@@ -19,7 +19,9 @@ export default async function DashboardLayout({
 
   await connectDB();
 
-  const user = await User.findById(session.user.id);
+  const user = await User.findById(session.user.id)
+    .select("username")
+    .lean<{ username?: string | null } | null>();
 
   // ❌ User deleted
   if (!user) {

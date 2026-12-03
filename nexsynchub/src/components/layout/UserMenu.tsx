@@ -1,9 +1,9 @@
 "use client";
 
-import { useState, useRef, useEffect, useCallback } from "react";
+import { useState, useRef, useEffect, useSyncExternalStore } from "react";
+import Link from "next/link";
 import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
-import { io } from "socket.io-client";
 import { logout } from "@/lib/client/logout";
 import {
   ChevronUp, User, Settings, Bell, LogOut,
@@ -11,9 +11,18 @@ import {
   BellOff, Zap, Crown, Shield, Volume2, VolumeX,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
-import { useDesktopNotifications } from "@/providers/DesktopNotificationProvider";
+import {
+  useDesktopNotifications,
+  type AppNotificationItem,
+} from "@/providers/DesktopNotificationProvider";
 
-const socket = io(process.env.NEXT_PUBLIC_SOCKET_URL!);
+const subscribeNoop = () => () => {};
+
+type UserMenuSessionFields = {
+  username?: string | null;
+  avatar?: string | null;
+  role?: string | null;
+};
 
 /* ─── tokens ─────────────────────────────────────────────────────────────── */
 const T = {
@@ -46,7 +55,7 @@ function formatTime(dateString: string): string {
 
 /* ─── NotificationItem ───────────────────────────────────────────────────── */
 function NotificationItem({ notification, index, onClick }: {
-  notification: any; index: number; onClick: () => void;
+  notification: AppNotificationItem; index: number; onClick: () => void;
 }) {
   const [hov, setHov] = useState(false);
   const isUnread = !notification.isRead;
@@ -83,7 +92,7 @@ function NotificationItem({ notification, index, onClick }: {
 
         <div className="min-w-0 flex-1">
           <p className="text-[13px] leading-snug"
-            style={{ color: isUnread ? T.text : T.muted, fontWeight: isUnread ? 500 : 400, fontFamily:"'DM Sans',sans-serif" }}>
+            style={{ color: isUnread ? T.text : T.muted, fontWeight: isUnread ? 500 : 400, fontFamily:"var(--font-dm-sans), sans-serif" }}>
             {notification.content}
           </p>
           {notification.link && (
@@ -107,25 +116,48 @@ function NotificationItem({ notification, index, onClick }: {
 }
 
 /* ─── MenuItem ───────────────────────────────────────────────────────────── */
-function MenuItem({ icon:Icon, label, onClick, danger }: {
-  icon: React.ElementType; label: string; onClick: () => void; danger?: boolean;
+function MenuItem({ icon:Icon, label, href, onClick, danger }: {
+  icon: React.ElementType; label: string; href?: string; onClick?: () => void; danger?: boolean;
 }) {
   const [hov, setHov] = useState(false);
   const color = danger ? T.rose : hov ? T.text : T.muted;
+  const className = "w-full flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all duration-150";
+  const style = {
+    background: hov ? (danger ? "rgba(255,77,109,0.08)" : "rgba(255,255,255,0.04)") : "transparent",
+    color,
+  };
+  const content = (
+    <>
+      <Icon size={15} />
+      <span className="text-sm" style={{ fontFamily:"var(--font-dm-sans), sans-serif" }}>{label}</span>
+    </>
+  );
+
+  if (href) {
+    return (
+      <Link
+        href={href}
+        prefetch={true}
+        onClick={onClick}
+        onMouseEnter={() => setHov(true)}
+        onMouseLeave={() => setHov(false)}
+        className={className}
+        style={style}
+      >
+        {content}
+      </Link>
+    );
+  }
 
   return (
     <button
       onClick={onClick}
       onMouseEnter={() => setHov(true)}
       onMouseLeave={() => setHov(false)}
-      className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all duration-150"
-      style={{
-        background: hov ? (danger ? "rgba(255,77,109,0.08)" : "rgba(255,255,255,0.04)") : "transparent",
-        color,
-      }}
+      className={className}
+      style={style}
     >
-      <Icon size={15} />
-      <span className="text-sm" style={{ fontFamily:"'DM Sans',sans-serif" }}>{label}</span>
+      {content}
     </button>
   );
 }
@@ -140,39 +172,19 @@ export default function UserMenu() {
     testMentionAlert,
     permission,
     requestPermission,
+    notifications,
+    unreadCount: unread,
+    markNotificationRead,
+    markAllNotificationsRead,
   } = useDesktopNotifications();
   const [open, setOpen]                         = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
-  const [notifications, setNotifications]       = useState<any[]>([]);
-  const [unread, setUnread]                     = useState(0);
-  const [mounted, setMounted]                   = useState(false);
+  const mounted = useSyncExternalStore(
+    subscribeNoop,
+    () => true,
+    () => false
+  );
   const dropdownRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => { setMounted(true); }, []);
-
-  const fetchNotifications = useCallback(async () => {
-    try {
-      const res  = await fetch("/api/notification/list");
-      const data = await res.json();
-      if (res.ok) { setNotifications(data.notifications); setUnread(data.unreadCount); }
-    } catch (err) { console.error(err); }
-  }, []);
-
-  useEffect(() => { if (session?.user?.id) fetchNotifications(); }, [session, fetchNotifications]);
-
-  useEffect(() => {
-    if (!session?.user?.id) return;
-    socket.emit("join_channel", session.user.id);
-  }, [session]);
-
-  useEffect(() => {
-    const handler = (notification: any) => {
-      setNotifications(prev => [notification, ...prev]);
-      setUnread(prev => prev + 1);
-    };
-    socket.on("new_notification", handler);
-    return () => { socket.off("new_notification", handler); };
-  }, []);
 
   useEffect(() => {
     const handler = (e: MouseEvent) => {
@@ -184,33 +196,21 @@ export default function UserMenu() {
     return () => document.removeEventListener("mousedown", handler);
   }, []);
 
-  const handleNotificationClick = async (notification: any) => {
-    try {
-      await fetch("/api/notification/read", {
-        method:"PATCH", headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({ notificationId:notification._id }),
-      });
-      setNotifications(prev => prev.map(n => n._id===notification._id ? { ...n, isRead:true } : n));
-      setUnread(prev => Math.max(prev-1, 0));
+  const handleNotificationClick = async (notification: AppNotificationItem) => {
+    await markNotificationRead(notification._id);
+    if (notification.link) {
       router.push(notification.link);
-      setNotificationsOpen(false);
-    } catch (err) { console.error(err); }
-  };
-
-  const markAllAsRead = async () => {
-    try {
-      await fetch("/api/notification/read-all", { method:"PATCH" });
-      setNotifications(prev => prev.map(n => ({ ...n, isRead:true })));
-      setUnread(0);
-    } catch (err) { console.error(err); }
+    }
+    setNotificationsOpen(false);
   };
 
   if (!mounted || status==="loading") return null;
 
-  const username   = (session?.user as any)?.username || session?.user?.name || "User";
-  const email      = session?.user?.email || "";
-  const avatarUrl  = session?.user?.image || (session?.user as any)?.avatar;
-  const userRole   = (session?.user as any)?.role || "user";
+  const sessionUser = session?.user as (NonNullable<typeof session>["user"] & UserMenuSessionFields) | undefined;
+  const username   = sessionUser?.username || sessionUser?.name || "User";
+  const email      = sessionUser?.email || "";
+  const avatarUrl  = sessionUser?.image || sessionUser?.avatar;
+  const userRole   = sessionUser?.role || "user";
   const initials   = username.slice(0, 2).toUpperCase();
 
   /* role badge */
@@ -222,8 +222,6 @@ export default function UserMenu() {
 
   return (
     <div className="relative" ref={dropdownRef}>
-      <style>{`@import url('https://fonts.googleapis.com/css2?family=Sora:wght@600;700&family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600&display=swap');`}</style>
-
       {/* ── TRIGGER ── */}
       <div className="w-full flex items-center gap-2.5 px-3 py-2 rounded-2xl transition-all duration-200 cursor-pointer"
         style={{ background:"rgba(255,255,255,0.03)", border:`1px solid ${T.border}` }}
@@ -240,7 +238,7 @@ export default function UserMenu() {
                 style={{ border:`1.5px solid ${T.accentMd}` }} />
             ) : (
               <div className="w-8 h-8 rounded-xl flex items-center justify-center text-xs font-bold"
-                style={{ background:T.accentLo, border:`1.5px solid ${T.accentMd}`, color:T.accent, fontFamily:"'Sora',sans-serif" }}>
+                style={{ background:T.accentLo, border:`1.5px solid ${T.accentMd}`, color:T.accent, fontFamily:"var(--font-sora), sans-serif" }}>
                 {initials}
               </div>
             )}
@@ -250,7 +248,7 @@ export default function UserMenu() {
           </div>
 
           <div className="min-w-0 flex-1">
-            <p className="text-xs font-semibold truncate" style={{ color:T.text, fontFamily:"'DM Sans',sans-serif" }}>
+            <p className="text-xs font-semibold truncate" style={{ color:T.text, fontFamily:"var(--font-dm-sans), sans-serif" }}>
               {username}
             </p>
             <p className="text-[10px] truncate" style={{ color:T.muted }}>Online</p>
@@ -305,7 +303,7 @@ export default function UserMenu() {
                   style={{ background:T.accentLo, border:`1px solid ${T.accentMd}` }}>
                   <Bell size={12} style={{ color:T.accent }} />
                 </div>
-                <h3 className="text-[13px] font-bold text-white" style={{ fontFamily:"'Sora',sans-serif" }}>
+                <h3 className="text-[13px] font-bold text-white" style={{ fontFamily:"var(--font-sora), sans-serif" }}>
                   Notifications
                 </h3>
                 {unread > 0 && (
@@ -329,7 +327,7 @@ export default function UserMenu() {
                 </button>
 
                 {unread > 0 && (
-                  <button onClick={markAllAsRead}
+                  <button onClick={markAllNotificationsRead}
                     className="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider transition-all"
                     style={{ background:T.emerald+"18", border:`1px solid ${T.emerald}30`, color:T.emerald }}>
                     <Check size={10} strokeWidth={2.5} /> Read all
@@ -348,7 +346,7 @@ export default function UserMenu() {
                     <BellOff size={18} style={{ color:T.muted }} />
                   </div>
                   <div>
-                    <p className="mb-1 text-sm font-semibold text-white" style={{ fontFamily:"'Sora',sans-serif" }}>All quiet</p>
+                    <p className="mb-1 text-sm font-semibold text-white" style={{ fontFamily:"var(--font-sora), sans-serif" }}>All quiet</p>
                     <p className="text-[11px]" style={{ color:T.muted }}>No notifications yet</p>
                   </div>
                 </div>
@@ -385,12 +383,14 @@ export default function UserMenu() {
                 )}
               </div>
 
-              <button
-                onClick={() => { router.push("/dashboard/notifications"); setNotificationsOpen(false); }}
+              <Link
+                href="/dashboard/notifications"
+                prefetch={true}
+                onClick={() => setNotificationsOpen(false)}
                 className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-[11px] font-bold uppercase tracking-wider transition-all"
                 style={{ background:T.accentLo, border:`1px solid ${T.accentMd}`, color:T.accent }}>
                 <Inbox size={11} /> View all notifications
-              </button>
+              </Link>
             </div>
           </motion.div>
         )}
@@ -415,13 +415,13 @@ export default function UserMenu() {
                     style={{ border:`1.5px solid ${T.accentMd}` }} />
                 ) : (
                   <div className="w-10 h-10 rounded-2xl flex items-center justify-center text-sm font-bold shrink-0"
-                    style={{ background:T.accentLo, border:`1.5px solid ${T.accentMd}`, color:T.accent, fontFamily:"'Sora',sans-serif" }}>
+                    style={{ background:T.accentLo, border:`1.5px solid ${T.accentMd}`, color:T.accent, fontFamily:"var(--font-sora), sans-serif" }}>
                     {initials}
                   </div>
                 )}
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <p className="text-sm font-semibold text-white truncate" style={{ fontFamily:"'Sora',sans-serif" }}>{username}</p>
+                    <p className="text-sm font-semibold text-white truncate" style={{ fontFamily:"var(--font-sora), sans-serif" }}>{username}</p>
                     {roleBadge && (
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg text-[9px] font-bold uppercase"
                         style={{ background:roleBadge.lo, color:roleBadge.color, border:`1px solid ${roleBadge.color}30` }}>
@@ -436,10 +436,10 @@ export default function UserMenu() {
 
             {/* menu items */}
             <div className="p-2 space-y-0.5">
-              <MenuItem icon={LayoutDashboard} label="Dashboard" onClick={() => { router.push("/dashboard"); setOpen(false); }} />
-              <MenuItem icon={User}            label="Profile"   onClick={() => { router.push("/dashboard/profile"); setOpen(false); }} />
-              <MenuItem icon={Settings}        label="Settings"  onClick={() => { router.push("/dashboard/settings"); setOpen(false); }} />
-              <MenuItem icon={Bell}            label="Notifications" onClick={() => { router.push("/dashboard/notifications"); setOpen(false); }} />
+              <MenuItem icon={LayoutDashboard} label="Dashboard" href="/dashboard" onClick={() => setOpen(false)} />
+              <MenuItem icon={User}            label="Profile"   href="/dashboard/profile" onClick={() => setOpen(false)} />
+              <MenuItem icon={Settings}        label="Settings"  href="/dashboard/settings" onClick={() => setOpen(false)} />
+              <MenuItem icon={Bell}            label="Notifications" href="/dashboard/notifications" onClick={() => setOpen(false)} />
             </div>
 
             <div className="mx-3 mb-1 h-px" style={{ background:T.border }} />

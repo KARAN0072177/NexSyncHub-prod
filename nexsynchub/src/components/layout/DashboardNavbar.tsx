@@ -2,17 +2,24 @@
 
 import { useSession } from "next-auth/react";
 import { useEffect, useState, useRef, useCallback } from "react";
-import { io } from "socket.io-client";
 import { useRouter, usePathname } from "next/navigation";
 import {
   Bell, Check, ExternalLink, Inbox,
   BellOff, Zap, LayoutDashboard, Compass, User,
-  CreditCard, Volume2, VolumeX,
+  CreditCard, Volume2, VolumeX, type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import NavbarUserMenu from "../dashboard/NavbarUserMenu";
-import { useDesktopNotifications } from "@/providers/DesktopNotificationProvider";
+import {
+  useDesktopNotifications,
+  type AppNotificationItem,
+} from "@/providers/DesktopNotificationProvider";
+
+type DashboardSessionUserFields = {
+  username?: string | null;
+  avatar?: string | null;
+};
 
 /* ─── Design Tokens ── Electric Blue / Deep Navy ─────────────────────────── */
 const T = {
@@ -50,8 +57,6 @@ const T = {
   textGhost: "#0F1628",
 } as const;
 
-const socket = io(process.env.NEXT_PUBLIC_SOCKET_URL!);
-
 /* ─── Helpers ────────────────────────────────────────────────────────────── */
 function formatTime(dateString: string): string {
   const date = new Date(dateString);
@@ -75,10 +80,11 @@ const NAV_LINKS = [
   { href: "/dashboard/profile", label: "Profile",   Icon: User             },
 ] as const;
 
-function NavLink({ href, label, Icon, active }: { href: string; label: string; Icon: any; active: boolean }) {
+function NavLink({ href, label, Icon, active }: { href: string; label: string; Icon: LucideIcon; active: boolean }) {
   return (
     <Link
       href={href}
+      prefetch={true}
       className="relative flex items-center gap-2 px-3.5 py-2 rounded-xl text-[13px] font-semibold transition-all duration-200 group"
       style={{
         color: active ? T.blueBright : T.textDim,
@@ -101,7 +107,7 @@ function NavLink({ href, label, Icon, active }: { href: string; label: string; I
 }
 
 /* ─── Notification Item ──────────────────────────────────────────────────── */
-function NotifItem({ n, onClick, idx }: { n: any; onClick: () => void; idx: number }) {
+function NotifItem({ n, onClick, idx }: { n: AppNotificationItem; onClick: () => void; idx: number }) {
   return (
     <motion.button
       key={n._id}
@@ -143,7 +149,7 @@ function NotifItem({ n, onClick, idx }: { n: any; onClick: () => void; idx: numb
           </p>
           {n.link && (
             <div className="flex items-center gap-1 mt-1.5 text-[10px] font-semibold"
-              style={{ color: T.blue, fontFamily: "'JetBrains Mono',monospace" }}>
+              style={{ color: T.blue, fontFamily: "var(--font-jetbrains-mono), monospace" }}>
               <ExternalLink size={9} />
               View details
             </div>
@@ -152,7 +158,7 @@ function NotifItem({ n, onClick, idx }: { n: any; onClick: () => void; idx: numb
 
         {/* Time + unread dot */}
         <div className="flex flex-col items-end gap-2 shrink-0">
-          <span className="text-[10px]" style={{ color: T.textMuted, fontFamily: "'JetBrains Mono',monospace" }}>
+          <span className="text-[10px]" style={{ color: T.textMuted, fontFamily: "var(--font-jetbrains-mono), monospace" }}>
             {formatTime(n.createdAt)}
           </span>
           {!n.isRead && (
@@ -202,7 +208,7 @@ function BellButton({ unread, onClick, active }: { unread: number; onClick: () =
               background: `linear-gradient(135deg, ${T.rose}, #CC1F3A)`,
               color: "#fff",
               boxShadow: `0 2px 8px rgba(244,63,94,0.5)`,
-              fontFamily: "'JetBrains Mono',monospace",
+              fontFamily: "var(--font-jetbrains-mono), monospace",
               border: `1.5px solid ${T.bg}`,
             }}
           >
@@ -220,18 +226,18 @@ function NotifDropdown({
   unread,
   onItemClick,
   onMarkAll,
-  onViewAll,
+  onClose,
   soundEnabled,
   onToggleSound,
   onTestMention,
   permission,
   onRequestPermission,
 }: {
-  notifications: any[];
+  notifications: AppNotificationItem[];
   unread: number;
-  onItemClick: (n: any) => void;
+  onItemClick: (n: AppNotificationItem) => void;
   onMarkAll: () => void;
-  onViewAll: () => void;
+  onClose: () => void;
   soundEnabled: boolean;
   onToggleSound: () => void;
   onTestMention: () => void;
@@ -264,7 +270,7 @@ function NotifDropdown({
             <Bell size={12} style={{ color: T.blue }} />
           </div>
           <h3 className="text-[13px] font-bold text-white"
-            style={{ fontFamily: "'Geist Mono',monospace", letterSpacing: "-0.01em" }}>
+            style={{ fontFamily: "var(--font-geist-mono), monospace", letterSpacing: "-0.01em" }}>
             Notifications
           </h3>
           {unread > 0 && (
@@ -276,7 +282,7 @@ function NotifDropdown({
                 background: T.blueMid,
                 color: T.blue,
                 border: `1px solid ${T.borderMid}`,
-                fontFamily: "'JetBrains Mono',monospace",
+                fontFamily: "var(--font-jetbrains-mono), monospace",
               }}
             >
               {unread} new
@@ -306,7 +312,7 @@ function NotifDropdown({
                 background: T.emeraldLo,
                 border: `1px solid ${T.emeraldMid}`,
                 color: T.emerald,
-                fontFamily: "'JetBrains Mono',monospace",
+                fontFamily: "var(--font-jetbrains-mono), monospace",
               }}
             >
               <Check size={10} strokeWidth={2.5} />
@@ -365,23 +371,23 @@ function NotifDropdown({
           )}
         </div>
 
-        <motion.button
-          whileHover={{ scale: 1.01 }}
-          whileTap={{ scale: 0.98 }}
-          onClick={onViewAll}
-          className="w-full flex items-center justify-center gap-2 py-2.5 rounded-2xl text-[11px] font-bold uppercase tracking-widest transition-all"
+        <Link
+          href="/dashboard/notifications"
+          prefetch={true}
+          onClick={onClose}
+          className="w-full flex items-center justify-center gap-2 py-2.5 rounded-2xl text-[11px] font-bold uppercase tracking-widest transition-all hover:scale-[1.01] active:scale-[0.98]"
           style={{
             background: T.blueLo,
             border: `1px solid ${T.borderMid}`,
             color: T.blueDim,
-            fontFamily: "'JetBrains Mono',monospace",
+            fontFamily: "var(--font-jetbrains-mono), monospace",
           }}
-          onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.color = T.blueBright; (e.currentTarget as HTMLButtonElement).style.borderColor = T.borderHi; (e.currentTarget as HTMLButtonElement).style.background = T.blueMid; }}
-          onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.color = T.blueDim; (e.currentTarget as HTMLButtonElement).style.borderColor = T.borderMid; (e.currentTarget as HTMLButtonElement).style.background = T.blueLo; }}
+          onMouseEnter={e => { (e.currentTarget as HTMLAnchorElement).style.color = T.blueBright; (e.currentTarget as HTMLAnchorElement).style.borderColor = T.borderHi; (e.currentTarget as HTMLAnchorElement).style.background = T.blueMid; }}
+          onMouseLeave={e => { (e.currentTarget as HTMLAnchorElement).style.color = T.blueDim; (e.currentTarget as HTMLAnchorElement).style.borderColor = T.borderMid; (e.currentTarget as HTMLAnchorElement).style.background = T.blueLo; }}
         >
           <Inbox size={12} />
           View all notifications
-        </motion.button>
+        </Link>
       </div>
     </motion.div>
   );
@@ -396,43 +402,15 @@ export default function DashboardNavbar() {
     testMentionAlert,
     permission,
     requestPermission,
+    notifications,
+    unreadCount: unread,
+    markNotificationRead,
+    markAllNotificationsRead,
   } = useDesktopNotifications();
-  const [notifications, setNotifications] = useState<any[]>([]);
-  const [unread, setUnread] = useState(0);
   const [open, setOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const router = useRouter();
   const pathname = usePathname();
-
-  const fetchNotifications = useCallback(async () => {
-    try {
-      const res = await fetch("/api/notification/list");
-      const data = await res.json();
-      if (res.ok) {
-        setNotifications(data.notifications);
-        setUnread(data.unreadCount);
-      }
-    } catch (e) { console.error(e); }
-  }, []);
-
-  useEffect(() => {
-    if (!session?.user?.id) return;
-    fetchNotifications();
-  }, [session, fetchNotifications]);
-
-  useEffect(() => {
-    if (!session?.user?.id) return;
-    socket.emit("join_channel", session.user.id);
-  }, [session]);
-
-  useEffect(() => {
-    const handler = (notif: any) => {
-      setNotifications(prev => [notif, ...prev]);
-      setUnread(prev => prev + 1);
-    };
-    socket.on("new_notification", handler);
-    return () => { socket.off("new_notification", handler); };
-  }, []);
 
   // Close on outside click
   useEffect(() => {
@@ -445,35 +423,16 @@ export default function DashboardNavbar() {
     return () => document.removeEventListener("mousedown", handler);
   }, []);
 
-  const handleClick = useCallback(async (n: any) => {
-    try {
-      await fetch("/api/notification/read", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ notificationId: n._id }),
-      });
-      setNotifications(prev => prev.map(p => p._id === n._id ? { ...p, isRead: true } : p));
-      setUnread(prev => Math.max(prev - 1, 0));
+  const handleClick = useCallback(async (n: AppNotificationItem) => {
+    await markNotificationRead(n._id);
+    if (n.link) {
       router.push(n.link);
-      setOpen(false);
-    } catch (e) { console.error(e); }
-  }, [router]);
-
-  const markAllAsRead = useCallback(async () => {
-    try {
-      await fetch("/api/notification/read-all", { method: "PATCH" });
-      setNotifications(prev => prev.map(n => ({ ...n, isRead: true })));
-      setUnread(0);
-    } catch (e) { console.error(e); }
-  }, []);
+    }
+    setOpen(false);
+  }, [markNotificationRead, router]);
 
   return (
     <>
-      {/* Global style injected once — no hydration issue since it's static */}
-      <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600;700&family=Syne:wght@600;700;800&family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600&display=swap');
-      `}</style>
-
       <header
         className="sticky top-0 z-50"
         style={{
@@ -492,7 +451,7 @@ export default function DashboardNavbar() {
           {/* ── LEFT: Logo + Nav ── */}
           <div className="flex items-center gap-6">
             {/* Logo */}
-            <Link href="/" className="flex items-center gap-2.5 group">
+            <Link href="/" prefetch={true} className="flex items-center gap-2.5 group">
               <img
                 src="/navlogo.png"
                 alt="NexSyncHub"
@@ -528,8 +487,8 @@ export default function DashboardNavbar() {
                   notifications={notifications}
                   unread={unread}
                   onItemClick={handleClick}
-                  onMarkAll={markAllAsRead}
-                  onViewAll={() => { router.push("/dashboard/notifications"); setOpen(false); }}
+                  onMarkAll={markAllNotificationsRead}
+                  onClose={() => setOpen(false)}
                   soundEnabled={soundEnabled}
                   onToggleSound={toggleSound}
                   onTestMention={testMentionAlert}
@@ -549,8 +508,8 @@ export default function DashboardNavbar() {
                   name: session.user.name,
                   email: session.user.email,
                   image: session.user.image,
-                  username: (session.user as any).username,
-                  avatar: (session.user as any).avatar,
+                  username: (session.user as typeof session.user & DashboardSessionUserFields).username,
+                  avatar: (session.user as typeof session.user & DashboardSessionUserFields).avatar,
                 }}
               />
             )}
