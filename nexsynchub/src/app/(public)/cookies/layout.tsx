@@ -5,7 +5,7 @@ export const metadata: Metadata = {
   description:
     "Detailed inventory of essential authentication cookies, security protections, and browser localStorage/sessionStorage keys used by NexSyncHub.",
   alternates: {
-    canonical: "https://nexsynchub.com/cookies",
+    canonical: "https://www.nexsynchub.com/cookies",
   },
 };
 

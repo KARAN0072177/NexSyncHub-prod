@@ -5,7 +5,7 @@ export const metadata: Metadata = {
   description:
     "Data Processing Addendum outlining controller/processor roles, technical safeguards, deletion practices, and NexSyncHub's live infrastructure subprocessors.",
   alternates: {
-    canonical: "https://nexsynchub.com/dpa",
+    canonical: "https://www.nexsynchub.com/dpa",
   },
 };
 

@@ -5,7 +5,7 @@ export const metadata: Metadata = {
   description:
     "Terms and Conditions governing NexSyncHub accounts, workspaces, roles, AI usage credits, Stripe subscriptions, content moderation, and support workflows.",
   alternates: {
-    canonical: "https://nexsynchub.com/terms",
+    canonical: "https://www.nexsynchub.com/terms",
   },
 };
 

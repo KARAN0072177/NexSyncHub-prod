@@ -13,7 +13,7 @@ To run NexSyncHub in production, the following environment variables must be def
 
 ### Authentication & URLs
 *   `NEXTAUTH_SECRET` / `AUTH_SECRET`: Cryptographically random string used to encrypt JWT tokens.
-*   `NEXT_PUBLIC_APP_URL` / `NEXTAUTH_URL`: The canonical URL of your Next.js application (e.g. `https://nexsynchub.com`).
+*   `NEXT_PUBLIC_APP_URL` / `NEXTAUTH_URL`: The canonical URL of your Next.js application (e.g. `https://www.nexsynchub.com`).
 
 ### WebSocket Server
 *   `SOCKET_SERVER_URL`: Private URL of the socket server for Next.js backend server-side emits.

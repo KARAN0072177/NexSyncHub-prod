@@ -4,7 +4,7 @@ export const metadata: Metadata = {
   title: "Features",
   description: "Explore the core features of NexSyncHub including channels, realtime ticket loops, safety moderation, media hub archives, activity timelines, and granular role management.",
   alternates: {
-    canonical: "https://nexsynchub.com/features",
+    canonical: "https://www.nexsynchub.com/features",
   },
 };
 

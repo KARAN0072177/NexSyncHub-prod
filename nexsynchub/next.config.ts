@@ -82,6 +82,38 @@ const nextConfig: NextConfig = {
   /* config options here */
   reactCompiler: true,
 
+  async redirects() {
+    return [
+      {
+        source: "/:path*",
+        has: [
+          {
+            type: "host",
+            value: "nexsynchub\\.com",
+          },
+        ],
+        destination: "https://www.nexsynchub.com/:path*",
+        permanent: true,
+      },
+      {
+        source: "/:path*",
+        has: [
+          {
+            type: "host",
+            value: "www\\.nexsynchub\\.com",
+          },
+          {
+            type: "header",
+            key: "x-forwarded-proto",
+            value: "(http|HTTP)",
+          },
+        ],
+        destination: "https://www.nexsynchub.com/:path*",
+        permanent: true,
+      },
+    ];
+  },
+
   async headers() {
     return [
       {

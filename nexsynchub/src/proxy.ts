@@ -1,6 +1,58 @@
 import { Redis } from "@upstash/redis";
-import { withAuth } from "next-auth/middleware";
-import { NextResponse } from "next/server";
+import { withAuth, type NextRequestWithAuth } from "next-auth/middleware";
+import { NextFetchEvent, NextRequest, NextResponse } from "next/server";
+
+const CANONICAL_HOST = "www.nexsynchub.com";
+const APEX_HOST = "nexsynchub.com";
+
+function getForwardedProto(req: NextRequest): string | undefined {
+  const xForwardedProto = req.headers
+    .get("x-forwarded-proto")
+    ?.split(",")[0]
+    ?.trim()
+    .toLowerCase();
+
+  if (xForwardedProto) {
+    return xForwardedProto;
+  }
+
+  const forwarded = req.headers.get("forwarded");
+  const protoMatch = forwarded?.match(/(?:^|[;,])\s*proto=([a-zA-Z]+)/i);
+  return protoMatch?.[1]?.toLowerCase();
+}
+
+function getCanonicalRedirect(req: NextRequest): NextResponse | null {
+  const rawHost =
+    req.headers.get("x-forwarded-host") ||
+    req.headers.get("host") ||
+    req.nextUrl.host ||
+    "";
+
+  const hostname = rawHost
+    .split(",")[0]
+    .trim()
+    .toLowerCase()
+    .replace(/:\d+$/, "");
+
+  if (hostname !== APEX_HOST && hostname !== CANONICAL_HOST) {
+    return null;
+  }
+
+  const forwardedProto = getForwardedProto(req);
+  const isNonWww = hostname === APEX_HOST;
+  const isHttp = forwardedProto === "http";
+
+  if (!isNonWww && !isHttp) {
+    return null;
+  }
+
+  const targetUrl = new URL(
+    `${req.nextUrl.pathname}${req.nextUrl.search}`,
+    `https://${CANONICAL_HOST}`
+  );
+
+  return NextResponse.redirect(targetUrl, 308);
+}
 
 const MAINTENANCE_CACHE_TTL_MS = 15_000;
 
@@ -44,8 +96,8 @@ async function getMaintenanceMode() {
   }
 }
 
-export default withAuth(
-  async function proxy(req) {
+const authProxy = withAuth(
+  async function handleAuthenticatedRequest(req) {
     const token = req.nextauth.token;
     const role = token?.role as string;
     const pathname = req.nextUrl.pathname;
@@ -179,6 +231,15 @@ export default withAuth(
     },
   }
 );
+
+export default async function proxy(req: NextRequest, event: NextFetchEvent) {
+  const canonicalRedirect = getCanonicalRedirect(req);
+  if (canonicalRedirect) {
+    return canonicalRedirect;
+  }
+
+  return authProxy(req as NextRequestWithAuth, event);
+}
 
 export const config = {
   matcher: [
