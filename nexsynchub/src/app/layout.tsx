@@ -12,6 +12,8 @@ import "./globals.css";
 import AuthProvider
   from "@/providers/SessionProvider";
 
+import { Analytics } from "@vercel/analytics/next";
+
 import GlobalBanProvider
   from "@/components/providers/GlobalBanProvider";
 
@@ -123,6 +125,7 @@ export default async function RootLayout({
               <main className="flex-1">
 
                 {children}
+                <Analytics />
 
               </main>
             </DesktopNotificationProvider>
