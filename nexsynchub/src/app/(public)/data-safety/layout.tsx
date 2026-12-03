@@ -5,7 +5,7 @@ export const metadata: Metadata = {
   description:
     "Technical overview of how NexSyncHub secures credentials, sessions, workspace RBAC, private S3 media, AI moderation evidence, and security logs.",
   alternates: {
-    canonical: "https://nexsynchub.com/data-safety",
+    canonical: "https://www.nexsynchub.com/data-safety",
   },
 };
 

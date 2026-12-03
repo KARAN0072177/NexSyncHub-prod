@@ -11,7 +11,7 @@ export const metadata: Metadata = {
   },
   description: "NexSyncHub brings chat, tasks, documents, and workspaces into one calm, fast, and focused environment. Built for teams that ship.",
   alternates: {
-    canonical: "https://nexsynchub.com",
+    canonical: "https://www.nexsynchub.com",
   },
 };
 
@@ -20,49 +20,49 @@ const jsonLd = {
   "@graph": [
     {
       "@type": "Organization",
-      "@id": "https://nexsynchub.com/#organization",
+      "@id": "https://www.nexsynchub.com/#organization",
       "name": "NexSyncHub",
-      "url": "https://nexsynchub.com",
-      "logo": "https://nexsynchub.com/favicon.ico",
+      "url": "https://www.nexsynchub.com",
+      "logo": "https://www.nexsynchub.com/favicon.ico",
       "description": "Real-time team collaboration workspace bringing chat, tasks, documents, and workspaces into one calm, fast, and focused environment."
     },
     {
       "@type": "WebSite",
-      "@id": "https://nexsynchub.com/#website",
-      "url": "https://nexsynchub.com",
+      "@id": "https://www.nexsynchub.com/#website",
+      "url": "https://www.nexsynchub.com",
       "name": "NexSyncHub",
       "publisher": {
-        "@id": "https://nexsynchub.com/#organization"
+        "@id": "https://www.nexsynchub.com/#organization"
       }
     },
     {
       "@type": "ItemList",
-      "@id": "https://nexsynchub.com/#navigation",
+      "@id": "https://www.nexsynchub.com/#navigation",
       "name": "Navigation Menu",
       "itemListElement": [
         {
           "@type": "SiteNavigationElement",
           "position": 1,
           "name": "Features",
-          "url": "https://nexsynchub.com/features"
+          "url": "https://www.nexsynchub.com/features"
         },
         {
           "@type": "SiteNavigationElement",
           "position": 2,
           "name": "Pricing",
-          "url": "https://nexsynchub.com/pricing"
+          "url": "https://www.nexsynchub.com/pricing"
         },
         {
           "@type": "SiteNavigationElement",
           "position": 3,
           "name": "About",
-          "url": "https://nexsynchub.com/about"
+          "url": "https://www.nexsynchub.com/about"
         },
         {
           "@type": "SiteNavigationElement",
           "position": 4,
           "name": "Support Center",
-          "url": "https://nexsynchub.com/support-center"
+          "url": "https://www.nexsynchub.com/support-center"
         }
       ]
     }
