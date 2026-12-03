@@ -101,7 +101,7 @@ function SkeletonCard({ idx }: { idx: number }) {
 function WorkspaceCard({
   ws, idx, isJoining, isJoined, onJoin,
 }: {
-  ws: any; idx: number; isJoining: boolean; isJoined: boolean; onJoin: () => void;
+  ws: BrowseWorkspaceItem; idx: number; isJoining: boolean; isJoined: boolean; onJoin: () => void;
 }) {
   const router = useRouter();
   const [hovered, setHovered] = useState(false);
@@ -205,7 +205,7 @@ function WorkspaceCard({
               <span className="flex items-center gap-1 text-[11px] font-medium"
                 style={{ color: T.textDim, fontFamily: "'JetBrains Mono',monospace" }}>
                 <Clock size={10} style={{ color: T.ice, opacity: 0.7 }} />
-                {formatRelativeTime(ws.createdAt)}
+                {formatRelativeTime(ws.createdAt ?? "")}
               </span>
             </div>
           </div>
@@ -237,10 +237,10 @@ function WorkspaceCard({
         )}
 
         {/* Member stack */}
-        {ws.recentMembers?.length > 0 && (
+        {(ws.recentMembers?.length ?? 0) > 0 && (
           <div className="flex items-center gap-2">
             <div className="flex -space-x-2">
-              {ws.recentMembers.slice(0, 4).map((m: any, i: number) => (
+              {ws.recentMembers!.slice(0, 4).map((m, i: number) => (
                 <div key={i} className="w-6 h-6 rounded-full overflow-hidden"
                   style={{ border: `1.5px solid ${T.bg}`, zIndex: 4 - i }}>
                   <img src={m.avatar} alt="" className="w-full h-full object-cover"
@@ -249,7 +249,7 @@ function WorkspaceCard({
               ))}
             </div>
             <span className="text-[10px]" style={{ color: T.textDim, fontFamily: "'JetBrains Mono',monospace" }}>
-              {ws.memberCount > 4 ? `+${ws.memberCount - 4} more` : "Active"}
+              {(ws.memberCount ?? 0) > 4 ? `+${(ws.memberCount ?? 0) - 4} more` : "Active"}
             </span>
           </div>
         )}
@@ -368,16 +368,41 @@ const SORT_OPTIONS = [
 type SortKey = typeof SORT_OPTIONS[number]["key"];
 
 /* ─── MAIN PAGE ──────────────────────────────────────────────────────────── */
-export default function BrowseClient() {
-  const [workspaces, setWorkspaces] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+export type BrowseWorkspaceItem = {
+  _id: string;
+  name: string;
+  avatar?: string;
+  description?: string;
+  createdAt?: string;
+  memberCount?: number;
+  recentMembers?: { avatar?: string }[];
+  tags?: string[];
+};
+
+export default function BrowseClient({
+  initialWorkspaces,
+  initialUserWorkspaceIds,
+}: {
+  initialWorkspaces?: BrowseWorkspaceItem[];
+  initialUserWorkspaceIds?: string[];
+}) {
+  const hasInitialData =
+    initialWorkspaces !== undefined && initialUserWorkspaceIds !== undefined;
+  const [workspaces, setWorkspaces] = useState<BrowseWorkspaceItem[]>(
+    initialWorkspaces ?? []
+  );
+  const [loading, setLoading] = useState(!hasInitialData);
   const [joiningId, setJoiningId] = useState<string | null>(null);
-  const [userWorkspaceIds, setUserWorkspaceIds] = useState<Set<string>>(new Set());
+  const [userWorkspaceIds, setUserWorkspaceIds] = useState<Set<string>>(
+    () => new Set(initialUserWorkspaceIds ?? [])
+  );
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<SortKey>("newest");
   const router = useRouter();
 
   useEffect(() => {
+    if (hasInitialData) return;
+
     const fetchData = async () => {
       try {
         const [browseRes, myRes] = await Promise.all([
@@ -387,7 +412,7 @@ export default function BrowseClient() {
         const [browseData, myData] = await Promise.all([browseRes.json(), myRes.json()]);
         if (browseRes.ok) setWorkspaces(browseData.workspaces ?? []);
         if (myRes.ok) {
-          setUserWorkspaceIds(new Set<string>(myData.workspaces.map((ws: any) => ws._id as string)));
+          setUserWorkspaceIds(new Set<string>(myData.workspaces.map((ws: { _id: string }) => ws._id)));
         }
       } catch (e) {
         console.error(e);
@@ -396,7 +421,7 @@ export default function BrowseClient() {
       }
     };
     fetchData();
-  }, []);
+  }, [hasInitialData]);
 
   const joinWorkspace = useCallback(async (id: string) => {
     if (userWorkspaceIds.has(id)) return;
@@ -428,7 +453,7 @@ export default function BrowseClient() {
     )
     .sort((a, b) => {
       if (sort === "popular") return (b.memberCount ?? 0) - (a.memberCount ?? 0);
-      if (sort === "newest") return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      if (sort === "newest") return new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime();
       return 0;
     });
 
@@ -679,7 +704,7 @@ export default function BrowseClient() {
                 No matches found
               </p>
               <p className="text-sm" style={{ color: T.textDim }}>
-                Nothing matching "<span style={{ color: T.text }}>{search}</span>"
+                Nothing matching &ldquo;<span style={{ color: T.text }}>{search}</span>&rdquo;
               </p>
             </div>
             <button onClick={() => setSearch("")}

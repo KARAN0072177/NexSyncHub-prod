@@ -23,6 +23,7 @@ import {
 
 import {
     getPlatformSettings,
+    invalidatePlatformSettingsCache,
 } from "@/lib/platform-settings";
 
 import {
@@ -43,7 +44,7 @@ export async function GET() {
         );
 
         const settings =
-            await getPlatformSettings();
+            await getPlatformSettings({ forUpdate: true });
 
         return NextResponse.json({
 
@@ -104,7 +105,7 @@ export async function PATCH(
         } = body;
 
         const settings =
-            await getPlatformSettings();
+            await getPlatformSettings({ forUpdate: true });
 
         // 🔥 Update only provided fields
         if (allowRegistrations !== undefined) {
@@ -163,6 +164,7 @@ export async function PATCH(
         }
 
         await settings.save();
+        invalidatePlatformSettingsCache();
 
         return NextResponse.json({
 

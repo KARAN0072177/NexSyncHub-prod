@@ -12,16 +12,19 @@ export async function GET() {
     const session =
       await requireAuth();
 
-    const notifications = await Notification.find({
-      user: session.user.id,
-    })
-      .sort({ createdAt: -1 })
-      .limit(10); // latest 10
-
-    const unreadCount = await Notification.countDocuments({
-      user: session.user.id,
-      isRead: false,
-    });
+    const [notifications, unreadCount] = await Promise.all([
+      Notification.find({
+        user: session.user.id,
+      })
+        .select("_id type content link isRead createdAt")
+        .sort({ createdAt: -1 })
+        .limit(10)
+        .lean(),
+      Notification.countDocuments({
+        user: session.user.id,
+        isRead: false,
+      }),
+    ]);
 
     return NextResponse.json({
       notifications,
