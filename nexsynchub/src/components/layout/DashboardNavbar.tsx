@@ -80,11 +80,13 @@ const NAV_LINKS = [
   { href: "/dashboard/profile", label: "Profile",   Icon: User             },
 ] as const;
 
-function NavLink({ href, label, Icon, active }: { href: string; label: string; Icon: LucideIcon; active: boolean }) {
+function NavLink({ href, label, Icon, active, onPrefetch }: { href: string; label: string; Icon: LucideIcon; active: boolean; onPrefetch?: () => void }) {
   return (
     <Link
       href={href}
-      prefetch={true}
+      prefetch={false}
+      onMouseEnter={onPrefetch}
+      onFocus={onPrefetch}
       className="relative flex items-center gap-2 px-3.5 py-2 rounded-xl text-[13px] font-semibold transition-all duration-200 group"
       style={{
         color: active ? T.blueBright : T.textDim,
@@ -232,6 +234,7 @@ function NotifDropdown({
   onTestMention,
   permission,
   onRequestPermission,
+  onPrefetchNotifications,
 }: {
   notifications: AppNotificationItem[];
   unread: number;
@@ -243,6 +246,7 @@ function NotifDropdown({
   onTestMention: () => void;
   permission: NotificationPermission;
   onRequestPermission: () => Promise<NotificationPermission>;
+  onPrefetchNotifications?: () => void;
 }) {
   return (
     <motion.div
@@ -373,7 +377,7 @@ function NotifDropdown({
 
         <Link
           href="/dashboard/notifications"
-          prefetch={true}
+          prefetch={false}
           onClick={onClose}
           className="w-full flex items-center justify-center gap-2 py-2.5 rounded-2xl text-[11px] font-bold uppercase tracking-widest transition-all hover:scale-[1.01] active:scale-[0.98]"
           style={{
@@ -382,7 +386,8 @@ function NotifDropdown({
             color: T.blueDim,
             fontFamily: "var(--font-jetbrains-mono), monospace",
           }}
-          onMouseEnter={e => { (e.currentTarget as HTMLAnchorElement).style.color = T.blueBright; (e.currentTarget as HTMLAnchorElement).style.borderColor = T.borderHi; (e.currentTarget as HTMLAnchorElement).style.background = T.blueMid; }}
+          onMouseEnter={e => { onPrefetchNotifications?.(); (e.currentTarget as HTMLAnchorElement).style.color = T.blueBright; (e.currentTarget as HTMLAnchorElement).style.borderColor = T.borderHi; (e.currentTarget as HTMLAnchorElement).style.background = T.blueMid; }}
+          onFocus={() => onPrefetchNotifications?.()}
           onMouseLeave={e => { (e.currentTarget as HTMLAnchorElement).style.color = T.blueDim; (e.currentTarget as HTMLAnchorElement).style.borderColor = T.borderMid; (e.currentTarget as HTMLAnchorElement).style.background = T.blueLo; }}
         >
           <Inbox size={12} />
@@ -451,7 +456,13 @@ export default function DashboardNavbar() {
           {/* ── LEFT: Logo + Nav ── */}
           <div className="flex items-center gap-6">
             {/* Logo */}
-            <Link href="/" prefetch={true} className="flex items-center gap-2.5 group">
+            <Link
+              href="/"
+              prefetch={false}
+              onMouseEnter={() => router.prefetch("/")}
+              onFocus={() => router.prefetch("/")}
+              className="flex items-center gap-2.5 group"
+            >
               <img
                 src="/navlogo.png"
                 alt="NexSyncHub"
@@ -471,6 +482,7 @@ export default function DashboardNavbar() {
                   label={label}
                   Icon={Icon}
                   active={pathname === href}
+                  onPrefetch={() => router.prefetch(href)}
                 />
               ))}
             </nav>
@@ -494,6 +506,7 @@ export default function DashboardNavbar() {
                   onTestMention={testMentionAlert}
                   permission={permission}
                   onRequestPermission={requestPermission}
+                  onPrefetchNotifications={() => router.prefetch("/dashboard/notifications")}
                 />
               )}
             </AnimatePresence>

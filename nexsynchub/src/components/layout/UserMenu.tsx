@@ -116,8 +116,8 @@ function NotificationItem({ notification, index, onClick }: {
 }
 
 /* ─── MenuItem ───────────────────────────────────────────────────────────── */
-function MenuItem({ icon:Icon, label, href, onClick, danger }: {
-  icon: React.ElementType; label: string; href?: string; onClick?: () => void; danger?: boolean;
+function MenuItem({ icon:Icon, label, href, onClick, onPrefetch, danger }: {
+  icon: React.ElementType; label: string; href?: string; onClick?: () => void; onPrefetch?: () => void; danger?: boolean;
 }) {
   const [hov, setHov] = useState(false);
   const color = danger ? T.rose : hov ? T.text : T.muted;
@@ -137,9 +137,10 @@ function MenuItem({ icon:Icon, label, href, onClick, danger }: {
     return (
       <Link
         href={href}
-        prefetch={true}
+        prefetch={false}
         onClick={onClick}
-        onMouseEnter={() => setHov(true)}
+        onMouseEnter={() => { setHov(true); onPrefetch?.(); }}
+        onFocus={() => onPrefetch?.()}
         onMouseLeave={() => setHov(false)}
         className={className}
         style={style}
@@ -385,7 +386,9 @@ export default function UserMenu() {
 
               <Link
                 href="/dashboard/notifications"
-                prefetch={true}
+                prefetch={false}
+                onMouseEnter={() => router.prefetch("/dashboard/notifications")}
+                onFocus={() => router.prefetch("/dashboard/notifications")}
                 onClick={() => setNotificationsOpen(false)}
                 className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-[11px] font-bold uppercase tracking-wider transition-all"
                 style={{ background:T.accentLo, border:`1px solid ${T.accentMd}`, color:T.accent }}>
@@ -436,10 +439,10 @@ export default function UserMenu() {
 
             {/* menu items */}
             <div className="p-2 space-y-0.5">
-              <MenuItem icon={LayoutDashboard} label="Dashboard" href="/dashboard" onClick={() => setOpen(false)} />
-              <MenuItem icon={User}            label="Profile"   href="/dashboard/profile" onClick={() => setOpen(false)} />
-              <MenuItem icon={Settings}        label="Settings"  href="/dashboard/settings" onClick={() => setOpen(false)} />
-              <MenuItem icon={Bell}            label="Notifications" href="/dashboard/notifications" onClick={() => setOpen(false)} />
+              <MenuItem icon={LayoutDashboard} label="Dashboard" href="/dashboard" onClick={() => setOpen(false)} onPrefetch={() => router.prefetch("/dashboard")} />
+              <MenuItem icon={User}            label="Profile"   href="/dashboard/profile" onClick={() => setOpen(false)} onPrefetch={() => router.prefetch("/dashboard/profile")} />
+              <MenuItem icon={Settings}        label="Settings"  href="/dashboard/settings" onClick={() => setOpen(false)} onPrefetch={() => router.prefetch("/dashboard/settings")} />
+              <MenuItem icon={Bell}            label="Notifications" href="/dashboard/notifications" onClick={() => setOpen(false)} onPrefetch={() => router.prefetch("/dashboard/notifications")} />
             </div>
 
             <div className="mx-3 mb-1 h-px" style={{ background:T.border }} />

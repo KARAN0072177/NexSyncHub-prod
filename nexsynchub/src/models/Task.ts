@@ -95,11 +95,14 @@ const TaskSchema = new Schema<ITask>(
 );
 
 // 🔥 Prevent empty title
-TaskSchema.pre("validate", function (this: any) {
+TaskSchema.pre("validate", function (this: { title?: string }) {
   if (!this.title || this.title.trim() === "") {
     throw new Error("Task title is required");
   }
 });
+
+TaskSchema.index({ assignee: 1, status: 1 });
+TaskSchema.index({ workspace: 1, createdAt: -1 });
 
 const Task = models.Task || model<ITask>("Task", TaskSchema);
 

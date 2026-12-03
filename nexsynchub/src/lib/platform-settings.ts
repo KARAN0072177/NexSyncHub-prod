@@ -1,72 +1,61 @@
-import PlatformSettings
-  from "@/models/PlatformSettings";
+import PlatformSettings from "@/models/PlatformSettings";
 
-export async function
-  getPlatformSettings() {
+const SETTINGS_CACHE_TTL_MS = 15_000;
+let settingsCache: {
+  value: Awaited<ReturnType<typeof PlatformSettings.findOne>> | null;
+  expiresAt: number;
+} | null = null;
 
-  let settings =
+export function invalidatePlatformSettingsCache() {
+  settingsCache = null;
+}
 
-    await PlatformSettings.findOne();
+export async function getPlatformSettings(options?: { forUpdate?: boolean }) {
+  const now = Date.now();
+  if (!options?.forUpdate && settingsCache && settingsCache.expiresAt > now && settingsCache.value) {
+    return settingsCache.value;
+  }
 
-  // 🔥 Create singleton
+  let settings = await PlatformSettings.findOne();
+
+  // 🔥 Create singleton only when absent
   if (!settings) {
+    settings = await PlatformSettings.create({
+      allowRegistrations: true,
+      maintenanceMode: false,
+      allowWorkspaceInvites: true,
+      allowWorkspaceCreation: true,
+      announcementEnabled: false,
+      announcementText: "",
+      announcementType: "info",
+      announcementStartAt: null,
+      announcementEndAt: null,
+    });
+  } else {
+    // 🔥 Backfill missing fields ONLY when undefined (never write on normal reads)
+    let dirty = false;
 
-    settings =
-      await PlatformSettings.create({
+    if (settings.allowWorkspaceInvites === undefined) {
+      settings.allowWorkspaceInvites = true;
+      dirty = true;
+    }
 
-        allowRegistrations:
-          true,
+    if (settings.allowWorkspaceCreation === undefined) {
+      settings.allowWorkspaceCreation = true;
+      dirty = true;
+    }
 
-        maintenanceMode:
-          false,
-
-        allowWorkspaceInvites:
-          true,
-
-        allowWorkspaceCreation:
-          true,
-
-        announcementEnabled:
-          false,
-
-        announcementText:
-          "",
-
-        announcementType:
-          "info",
-
-        announcementStartAt:
-          null,
-
-        announcementEndAt:
-          null,
-
-      });
-
+    if (dirty) {
+      await settings.save();
+    }
   }
 
-  // 🔥 Backfill missing fields
-  if (
-    settings.allowWorkspaceInvites ===
-    undefined
-  ) {
-
-    settings.allowWorkspaceInvites =
-      true;
+  if (!options?.forUpdate) {
+    settingsCache = {
+      value: settings,
+      expiresAt: now + SETTINGS_CACHE_TTL_MS,
+    };
   }
-
-  if (
-    settings.allowWorkspaceCreation ===
-    undefined
-  ) {
-
-    settings.allowWorkspaceCreation =
-      true;
-
-  }
-
-  await settings.save();
 
   return settings;
-
 }

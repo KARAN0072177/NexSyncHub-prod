@@ -138,6 +138,8 @@ const WorkspaceSchema =
     }
   );
 
+WorkspaceSchema.index({ isPrivate: 1, createdAt: -1 });
+
 const Workspace =
   models.Workspace ||
 

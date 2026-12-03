@@ -58,5 +58,8 @@ const NotificationSchema = new Schema(
   }
 );
 
+NotificationSchema.index({ user: 1, isRead: 1 });
+NotificationSchema.index({ user: 1, createdAt: -1 });
+
 export default models.Notification ||
   mongoose.model("Notification", NotificationSchema);

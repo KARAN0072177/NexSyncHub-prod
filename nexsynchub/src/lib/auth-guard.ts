@@ -1,12 +1,9 @@
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth-options";
 import { checkBan } from "@/lib/check-ban";
-import { connectDB } from "@/lib/db";
 
 export async function requireAuth() {
-  await connectDB();
-
-  // 🔐 Session
+  // 🔐 Session (check JWT before touching DB)
   const session = await getServerSession(authOptions);
 
   // ❌ Unauthorized
@@ -20,7 +17,7 @@ export async function requireAuth() {
 
   }
 
-  // 🔥 Ban check
+  // 🔥 Ban check (connects DB only on cache miss)
   await checkBan(
     session.user.id
   );

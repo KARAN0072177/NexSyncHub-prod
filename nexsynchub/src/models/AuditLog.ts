@@ -20,7 +20,7 @@ export interface IAuditLog {
 
   metadata?: Record<
     string,
-    any
+    unknown
   >;
 
   createdAt: Date;
@@ -96,10 +96,12 @@ const AuditLogSchema =
         default: {},
       },
     },
-    {
-      timestamps: true,
-    }
-  );
+  {
+    timestamps: true,
+  }
+);
+
+AuditLogSchema.index({ workspace: 1, createdAt: -1 });
 
 const AuditLog =
   models.AuditLog ||

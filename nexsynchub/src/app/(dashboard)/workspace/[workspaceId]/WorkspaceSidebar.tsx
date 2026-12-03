@@ -10,6 +10,7 @@ import { useSession } from "next-auth/react";
 
 import {
     usePathname,
+    useRouter,
     useSearchParams,
 } from "next/navigation";
 
@@ -100,6 +101,7 @@ export default function WorkspaceSidebar({
             ? fetchedWorkspace.data
             : null);
 
+    const router = useRouter();
     const pathname = usePathname();
 
     const searchParams =
@@ -437,7 +439,9 @@ export default function WorkspaceSidebar({
 
                             <Link
                                 href="/dashboard/browse"
-                                prefetch={true}
+                                prefetch={false}
+                                onMouseEnter={() => router.prefetch("/dashboard/browse")}
+                                onFocus={() => router.prefetch("/dashboard/browse")}
                                 className="p-2 rounded-xl transition-all hover:bg-white/5 cursor-pointer" style={{ color: T.muted }}
                                 title="Browse Workspaces"
                             >
@@ -446,7 +450,9 @@ export default function WorkspaceSidebar({
 
                             <Link
                                 href={`/workspace/${workspaceId}/settings`}
-                                prefetch={true}
+                                prefetch={false}
+                                onMouseEnter={() => router.prefetch(`/workspace/${workspaceId}/settings`)}
+                                onFocus={() => router.prefetch(`/workspace/${workspaceId}/settings`)}
                                 className="p-2 rounded-xl transition-all hover:bg-white/5 cursor-pointer" style={{ color: T.muted }}
                                 title="Workspace Settings"
                             >
@@ -519,7 +525,9 @@ export default function WorkspaceSidebar({
                                     <Link
                                         key={ch._id}
                                         href={`/workspace/${workspaceId}?channel=${ch._id}`}
-                                        prefetch={true}
+                                        prefetch={false}
+                                        onMouseEnter={() => router.prefetch(`/workspace/${workspaceId}?channel=${ch._id}`)}
+                                        onFocus={() => router.prefetch(`/workspace/${workspaceId}?channel=${ch._id}`)}
                                         onClick={() => {
                                             setUnreadCounts((prev) => ({
                                                 ...prev,
@@ -599,7 +607,9 @@ export default function WorkspaceSidebar({
                             {/* Home (Full Page Escape) */}
                             <Link
                                 href="/"
-                                prefetch={true}
+                                prefetch={false}
+                                onMouseEnter={() => router.prefetch("/")}
+                                onFocus={() => router.prefetch("/")}
                                 className="relative w-full flex items-center gap-3 pl-3 pr-8 py-2.5 rounded-xl text-sm font-semibold transition-all group hover:bg-white/5 cursor-pointer"
                                 style={{ background: "transparent", color: T.muted, border: "1px solid transparent" }}
                             >
@@ -610,7 +620,9 @@ export default function WorkspaceSidebar({
                             {/* Tasks */}
                             <Link
                                 href={`/workspace/${workspaceId}/tasks`}
-                                prefetch={true}
+                                prefetch={false}
+                                onMouseEnter={() => router.prefetch(`/workspace/${workspaceId}/tasks`)}
+                                onFocus={() => router.prefetch(`/workspace/${workspaceId}/tasks`)}
                                 className="relative w-full flex items-center gap-3 pl-3 pr-8 py-2.5 rounded-xl text-sm font-semibold transition-all group hover:bg-white/5 cursor-pointer"
                                 style={isTasksActive ? { background: T.accentLo, color: T.accent, border: `1px solid ${T.accentMd}` } : { background: "transparent", color: T.muted, border: "1px solid transparent" }}
                             >
@@ -635,7 +647,9 @@ export default function WorkspaceSidebar({
                             {/* Members */}
                             <Link
                                 href={`/workspace/${workspaceId}/members`}
-                                prefetch={true}
+                                prefetch={false}
+                                onMouseEnter={() => router.prefetch(`/workspace/${workspaceId}/members`)}
+                                onFocus={() => router.prefetch(`/workspace/${workspaceId}/members`)}
                                 className="relative w-full flex items-center gap-3 pl-3 pr-8 py-2.5 rounded-xl text-sm font-semibold transition-all group hover:bg-white/5 cursor-pointer"
                                 style={isMembersActive ? { background: T.accentLo, color: T.accent, border: `1px solid ${T.accentMd}` } : { background: "transparent", color: T.muted, border: "1px solid transparent" }}
                             >
@@ -658,7 +672,9 @@ export default function WorkspaceSidebar({
                             {/* Activity */}
                             <Link
                                 href={`/workspace/${workspaceId}/activity`}
-                                prefetch={true}
+                                prefetch={false}
+                                onMouseEnter={() => router.prefetch(`/workspace/${workspaceId}/activity`)}
+                                onFocus={() => router.prefetch(`/workspace/${workspaceId}/activity`)}
                                 className="relative w-full flex items-center gap-3 pl-3 pr-8 py-2.5 rounded-xl text-sm font-semibold transition-all group hover:bg-white/5 cursor-pointer"
                                 style={isActivityActive ? { background: T.accentLo, color: T.accent, border: `1px solid ${T.accentMd}` } : { background: "transparent", color: T.muted, border: "1px solid transparent" }}
                             >
@@ -683,7 +699,9 @@ export default function WorkspaceSidebar({
                             {/* Media Hub */}
                             <Link
                                 href={`/workspace/${workspaceId}/files`}
-                                prefetch={true}
+                                prefetch={false}
+                                onMouseEnter={() => router.prefetch(`/workspace/${workspaceId}/files`)}
+                                onFocus={() => router.prefetch(`/workspace/${workspaceId}/files`)}
                                 className="relative w-full flex items-center gap-3 pl-3 pr-8 py-2.5 rounded-xl text-sm font-semibold transition-all group hover:bg-white/5 cursor-pointer"
                                 style={isMediaActive ? { background: T.accentLo, color: T.accent, border: `1px solid ${T.accentMd}` } : { background: "transparent", color: T.muted, border: "1px solid transparent" }}
                             >
@@ -709,7 +727,9 @@ export default function WorkspaceSidebar({
 
                             <Link
                                 href={`/workspace/${workspaceId}/settings`}
-                                prefetch={true}
+                                prefetch={false}
+                                onMouseEnter={() => router.prefetch(`/workspace/${workspaceId}/settings`)}
+                                onFocus={() => router.prefetch(`/workspace/${workspaceId}/settings`)}
                                 className="relative w-full flex items-center gap-3 pl-3 pr-8 py-2.5 rounded-xl text-sm font-semibold transition-all group hover:bg-white/5 cursor-pointer"
                                 style={isSettingsActive ? { background: T.accentLo, color: T.accent, border: `1px solid ${T.accentMd}` } : { background: "transparent", color: T.muted, border: "1px solid transparent" }}
                             >

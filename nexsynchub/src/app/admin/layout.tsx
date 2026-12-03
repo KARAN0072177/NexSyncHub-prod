@@ -169,6 +169,7 @@ export default function AdminLayout({
     children: React.ReactNode;
 }) {
 
+    const router = useRouter();
     const pathname = usePathname();
 
     const {
@@ -305,7 +306,9 @@ export default function AdminLayout({
             <Link
                 key={link.href}
                 href={link.href}
-                prefetch={true}
+                prefetch={false}
+                onMouseEnter={() => router.prefetch(link.href)}
+                onFocus={() => router.prefetch(link.href)}
                 className="relative w-full flex items-center gap-3 pl-3 pr-8 py-3 rounded-xl text-sm font-semibold transition-all group hover:bg-white/5 cursor-pointer"
                 style={active ? { background: T.accentLo, color: T.accent, border: `1px solid ${T.accentMd}` } : { background: "transparent", color: T.muted, border: "1px solid transparent" }}
             >
@@ -374,7 +377,14 @@ export default function AdminLayout({
 
                         </div>
 
-                        <Link href="/admin/platform-settings" prefetch={true} className="p-2 -mr-2 rounded-xl hover:bg-white/5 transition-colors cursor-pointer text-gray-400 hover:text-white" title="Platform Settings">
+                        <Link
+                            href="/admin/platform-settings"
+                            prefetch={false}
+                            onMouseEnter={() => router.prefetch("/admin/platform-settings")}
+                            onFocus={() => router.prefetch("/admin/platform-settings")}
+                            className="p-2 -mr-2 rounded-xl hover:bg-white/5 transition-colors cursor-pointer text-gray-400 hover:text-white"
+                            title="Platform Settings"
+                        >
                             <Settings size={18} />
                         </Link>
                     </div>
@@ -434,7 +444,9 @@ export default function AdminLayout({
                     <div className="mt-6 pt-4 border-t" style={{ borderColor: T.borderHi }}>
                         <Link
                             href="/"
-                            prefetch={true}
+                            prefetch={false}
+                            onMouseEnter={() => router.prefetch("/")}
+                            onFocus={() => router.prefetch("/")}
                             className="relative w-full flex items-center gap-3 pl-3 pr-8 py-3 rounded-xl text-sm font-semibold transition-all group hover:bg-white/5 cursor-pointer text-left"
                             style={{ background: "transparent", color: T.muted, border: "1px solid transparent" }}
                         >
