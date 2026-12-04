@@ -146,6 +146,7 @@ const authProxy = withAuth(
       "https://challenges.cloudflare.com",
       "https://js.stripe.com",
       "https://vercel.live",
+      "https://va.vercel-scripts.com",
     ].filter(Boolean).join(" ");
 
     const connectDirectives = [
@@ -154,6 +155,8 @@ const authProxy = withAuth(
       "https://challenges.cloudflare.com",
       "https://api.stripe.com",
       "https://vercel.live",
+      "https://va.vercel-scripts.com",
+      "https://vitals.vercel-insights.com",
       "https://*.vercel.app",
       socketOrigin,
       wsOrigin,

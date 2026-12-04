@@ -5,6 +5,10 @@ import { useEffect, useState, useRef, useCallback, Fragment, useLayoutEffect, us
 import { useSession } from "next-auth/react";
 import { useSearchParams } from "next/navigation";
 import { socket } from "@/lib/socket";
+import { useWorkspaceData } from "./WorkspaceDataProvider";
+import type { WorkspaceMemberDTO } from "@/lib/workspace-data";
+import type { SerializedMessageDTO } from "@/lib/channel-messages";
+import { generateClientThumbnail } from "@/lib/media-thumbnail";
 import {
     Send,
     Paperclip,
@@ -27,6 +31,9 @@ import {
     Clock,
     RotateCcw,
     AlertCircle,
+    Play,
+    Download,
+    ExternalLink,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -34,19 +41,12 @@ import WorkspacePresence from "@/components/chat/WorkspacePresence";
 
 type Attachment = {
     key: string;
+    thumbnailKey?: string;
     url: string;
+    thumbnailUrl?: string;
     type: "image" | "video" | "file";
     name?: string;
     size?: number;
-};
-
-type ChannelMessageCache = {
-    messages: any[];
-    cursor: string | null;
-    cursorId?: string | null;
-    firstUnreadId: string | null;
-    seenUsers: string[];
-    cachedAt: number;
 };
 
 type OlderMessagesBuffer = {
@@ -201,10 +201,43 @@ function ChatMessagesSkeleton() {
     );
 }
 
-export default function ChatArea({ channel }: { channel: any }) {
-    const [messages, setMessages] = useState<any[]>([]);
+export default function ChatArea({
+    channel,
+    initialChannelId = null,
+    initialMessages = [],
+    initialNextCursor = null,
+    initialNextCursorId = null,
+    initialMembers = [],
+}: {
+    channel: any;
+    initialChannelId?: string | null;
+    initialMessages?: SerializedMessageDTO[];
+    initialNextCursor?: string | null;
+    initialNextCursorId?: string | null;
+    initialMembers?: WorkspaceMemberDTO[];
+}) {
+    const {
+        consumeUnreadCount,
+        getCachedChannel,
+        setCachedChannel,
+        seedCachedChannel,
+        preloadChannelMessages,
+        clearUnreadCount,
+    } = useWorkspaceData();
+
+    const hasInitialSsrData = Boolean(
+        initialChannelId &&
+            channel?._id &&
+            String(channel._id) === String(initialChannelId)
+    );
+
+    const [messages, setMessages] = useState<any[]>(() =>
+        hasInitialSsrData ? initialMessages : []
+    );
     const [content, setContent] = useState("");
-    const [loadingChannelMessages, setLoadingChannelMessages] = useState(false);
+    const [loadingChannelMessages, setLoadingChannelMessages] = useState(
+        !hasInitialSsrData
+    );
     const [typingUsers, setTypingUsers] = useState<any[]>([]);
     const typingTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
     const lastTypingEmitRef = useRef<number>(0);
@@ -213,17 +246,25 @@ export default function ChatArea({ channel }: { channel: any }) {
     const [uploading, setUploading] = useState(false);
     const [selectedMessage, setSelectedMessage] = useState<any>(null);
     const [showTaskModal, setShowTaskModal] = useState(false);
-    const [members, setMembers] = useState<any[]>([]);
+    const [members, setMembers] = useState<any[]>(initialMembers);
     const [assignee, setAssignee] = useState("");
     const [activeHighlight, setActiveHighlight] = useState<string | null>(null);
     const [attachments, setAttachments] = useState<Attachment[]>([]);
     const [isDraggingOver, setIsDraggingOver] = useState(false);
-    const [cursor, setCursor] = useState<string | null>(null);
-    const [cursorId, setCursorId] = useState<string | null>(null);
+    const [cursor, setCursor] = useState<string | null>(() =>
+        hasInitialSsrData ? initialNextCursor : null
+    );
+    const [cursorId, setCursorId] = useState<string | null>(() =>
+        hasInitialSsrData ? initialNextCursorId : null
+    );
     const [loadingMore, setLoadingMore] = useState(false);
     const [firstUnreadId, setFirstUnreadId] = useState<string | null>(null);
     const [showScrollBottom, setShowScrollBottom] = useState(false);
-    const [lightboxImage, setLightboxImage] = useState<string | null>(null);
+    const [lightboxMedia, setLightboxMedia] = useState<{
+        url: string;
+        type: "image" | "video";
+        name?: string;
+    } | null>(null);
     const [showMentions, setShowMentions] = useState(false);
     const [mentionQuery, setMentionQuery] = useState("");
     const [mentionIndex, setMentionIndex] = useState<number>(0);
@@ -250,10 +291,19 @@ export default function ChatArea({ channel }: { channel: any }) {
     const messagesContainerRef = useRef<HTMLDivElement>(null);
     const prevScrollRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
     const skipAutoScrollRef = useRef(false);
-    const messagesRef = useRef<any[]>([]);
-    const cursorRef = useRef<string | null>(null);
-    const cursorIdRef = useRef<string | null>(null);
-    const channelMessageCacheRef = useRef<Map<string, ChannelMessageCache>>(new Map());
+    const messagesRef = useRef<any[]>(hasInitialSsrData ? initialMessages : []);
+    const cursorRef = useRef<string | null>(
+        hasInitialSsrData ? initialNextCursor : null
+    );
+    const cursorIdRef = useRef<string | null>(
+        hasInitialSsrData ? initialNextCursorId : null
+    );
+    const seededInitialChannelRef = useRef<string | null>(
+        hasInitialSsrData && initialChannelId ? String(initialChannelId) : null
+    );
+    const loadedMembersWorkspaceRef = useRef<string>(
+        initialMembers.length > 0 && channel?.workspace ? String(channel.workspace) : ""
+    );
     const olderMessagesBufferRef = useRef<Map<string, OlderMessagesBuffer>>(new Map());
     const prefetchPromisesRef = useRef<Map<string, Promise<OlderMessagesBuffer | null>>>(new Map());
     const loadingMoreLockRef = useRef(false);
@@ -274,7 +324,7 @@ export default function ChatArea({ channel }: { channel: any }) {
             setCursor(nextCursor);
             setCursorId(nextCursorId);
         },
-        []
+        [getCachedChannel, setCachedChannel]
     );
 
     const userId = session?.user?.id;
@@ -345,7 +395,7 @@ export default function ChatArea({ channel }: { channel: any }) {
                 console.error("Failed to mark channel as read:", err);
             }
         },
-        []
+        [getCachedChannel, setCachedChannel]
     );
 
     const scheduleMarkChannelRead = useCallback(
@@ -435,7 +485,7 @@ export default function ChatArea({ channel }: { channel: any }) {
             prefetchPromisesRef.current.set(prefetchKey, fetchPromise);
             return fetchPromise;
         },
-        []
+        [getCachedChannel, setCachedChannel]
     );
 
     const searchParams = useSearchParams();
@@ -457,6 +507,17 @@ export default function ChatArea({ channel }: { channel: any }) {
             typingTimeout.current = null;
         }
     }, [channel?._id, channel?.workspace]);
+
+    useEffect(() => {
+        if (!lightboxMedia) return;
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === "Escape") {
+                setLightboxMedia(null);
+            }
+        };
+        window.addEventListener("keydown", handleKeyDown);
+        return () => window.removeEventListener("keydown", handleKeyDown);
+    }, [lightboxMedia]);
 
     useEffect(() => {
         const handleVisibilityChange = () => {
@@ -512,144 +573,184 @@ export default function ChatArea({ channel }: { channel: any }) {
 
     }, [messages, highlightMessageId]);
 
-    // 📩 Fetch messages
+    // 📩 Load or restore channel messages cleanly (SSR-seeded on open, hover-preloaded on switch)
     useEffect(() => {
         if (!channel?._id) return;
-        let cancelled =
-            false;
-        const channelId =
-            String(channel._id);
-        const cached =
-            channelMessageCacheRef.current.get(channelId);
+        let cancelled = false;
+        const channelId = String(channel._id);
+        const workspaceIdStr = String(channel.workspace);
+        const scrollToBottomOnReady = () => {
+            if (highlightMessageId) return;
+            requestAnimationFrame(() => {
+                const container = messagesContainerRef.current;
+                if (container) {
+                    container.scrollTop = container.scrollHeight;
+                }
+            });
+        };
+
+        // 1) Initial mount already hydrated from server SSR
+        if (seededInitialChannelRef.current === channelId) {
+            seededInitialChannelRef.current = null;
+            const unreadCount = consumeUnreadCount(channelId);
+            const nextFirstUnreadId =
+                unreadCount > 0 && initialMessages.length > 0
+                    ? getFirstUnreadMessageId(initialMessages, unreadCount)
+                    : null;
+
+            setFirstUnreadId(nextFirstUnreadId);
+            clearUnreadCount(channelId);
+
+            seedCachedChannel(channelId, {
+                messages: initialMessages,
+                cursor: initialNextCursor,
+                cursorId: initialNextCursorId,
+                firstUnreadId: nextFirstUnreadId,
+                seenUsers: [],
+                cachedAt: Date.now(),
+            });
+
+            scrollToBottomOnReady();
+            void prefetchOlderMessages(
+                channelId,
+                workspaceIdStr,
+                initialNextCursor,
+                initialNextCursorId
+            );
+            void markChannelRead(channelId);
+            return;
+        }
+
+        const unreadCount = consumeUnreadCount(channelId);
+        clearUnreadCount(channelId);
+
+        const cached = getCachedChannel(channelId);
 
         if (cached) {
             setMessages(cached.messages);
             applyCursor(cached.cursor, cached.cursorId ?? null);
-            setFirstUnreadId(cached.firstUnreadId);
+            const computedFirstUnread =
+                unreadCount > 0 && cached.messages.length > 0
+                    ? getFirstUnreadMessageId(cached.messages, unreadCount)
+                    : cached.firstUnreadId;
+            setFirstUnreadId(computedFirstUnread);
             setSeenUsers(new Set(cached.seenUsers));
             setLoadingChannelMessages(false);
+            scrollToBottomOnReady();
             void prefetchOlderMessages(
                 channelId,
-                String(channel.workspace),
+                workspaceIdStr,
                 cached.cursor,
                 cached.cursorId ?? null
             );
-        } else {
-            setMessages([]);
-            applyCursor(null, null);
-            setSeenUsers(new Set());
-            setFirstUnreadId(null);
-            setLoadingChannelMessages(true);
+            void markChannelRead(channelId);
+
+            // Background sync only if stale (>15s), appending any missed newer messages cleanly
+            if (Date.now() - cached.cachedAt >= 15_000) {
+                void (async () => {
+                    try {
+                        const res = await fetch(
+                            `/api/message/list?channelId=${channelId}&workspaceId=${workspaceIdStr}&limit=${MESSAGE_BATCH_SIZE}`
+                        );
+                        if (!res.ok || cancelled || activeChannelIdRef.current !== channelId) {
+                            return;
+                        }
+                        const data = await res.json();
+                        const incoming = (data.messages ?? []) as Record<string, unknown>[];
+                        if (incoming.length === 0) return;
+
+                        setMessages((prev) => {
+                            let merged = prev;
+                            for (const item of incoming) {
+                                merged = mergeServerMessage(merged, item);
+                            }
+                            return merged;
+                        });
+                    } catch {
+                        // Silent background refresh fallback
+                    }
+                })();
+            }
+
+            return () => {
+                cancelled = true;
+            };
         }
 
-        const fetchMessages = async () => {
+        // 2) Cold switch (not yet hovered/cached) -> fetch /api/message/list only (no unread-counts block)
+        setMessages([]);
+        applyCursor(null, null);
+        setSeenUsers(new Set());
+        setFirstUnreadId(null);
+        setLoadingChannelMessages(true);
+
+        const loadColdChannel = async () => {
             try {
-                const [unreadRes, res] =
-                    await Promise.all([
-                        fetch(`/api/channel/unread-counts?workspaceId=${channel.workspace}`),
-                        fetch(`/api/message/list?channelId=${channel._id}&workspaceId=${channel.workspace}&limit=${MESSAGE_BATCH_SIZE}`),
-                    ]);
-
-                const unreadData = await unreadRes.json();
-                const unreadCount = unreadData.unreadCounts?.[channel._id] || 0;
-
-                const data = await res.json();
-
-                if (cancelled) return;
-
-                if (res.ok) {
-                    const nextMessages =
-                        data.messages ?? [];
-                    const nextCursor =
-                        data.nextCursor ?? null;
-                    const nextCursorId =
-                        data.nextCursorId ?? null;
-                    const initialSeen = new Set<string>();
-                    let nextFirstUnreadId: string | null =
-                        null;
-
-                    setMessages(nextMessages);
-                    applyCursor(nextCursor, nextCursorId);
-
-                    if (nextMessages.length > 0) {
-                        const lastMsg = nextMessages[nextMessages.length - 1];
-
-                        // Safely extract from possible backend field names
-                        let readers = lastMsg.readBy || lastMsg.seenBy || lastMsg.viewedBy || lastMsg.readers || [];
-                        if (!Array.isArray(readers) && typeof readers === "object") {
-                            readers = Object.keys(readers); // Handle if backend returns a dictionary map
-                        }
-
-                        if (Array.isArray(readers)) {
-                            readers.forEach((u: any) => {
-                                const id = u?._id || u?.user || u?.id || (typeof u === "string" ? u : null);
-                                if (id && String(id) !== String(userId)) {
-                                    initialSeen.add(String(id));
-                                }
-                            });
-                        }
-                        setSeenUsers(initialSeen);
-                    } else {
-                        setSeenUsers(new Set());
-                    }
-
-                    if (unreadCount > 0 && nextMessages.length > 0) {
-                        nextFirstUnreadId =
-                            getFirstUnreadMessageId(
-                                nextMessages,
-                                unreadCount
-                            );
-                        setFirstUnreadId(nextFirstUnreadId);
-                    } else {
-                        setFirstUnreadId(null);
-                    }
-
-                    channelMessageCacheRef.current.set(channelId, {
-                        messages: nextMessages,
-                        cursor: nextCursor,
-                        cursorId: nextCursorId,
-                        firstUnreadId: nextFirstUnreadId,
-                        seenUsers: Array.from(initialSeen),
-                        cachedAt: Date.now(),
-                    });
-
-                    if (!cached && !highlightMessageId) {
-                        requestAnimationFrame(() => {
-                            const container = messagesContainerRef.current;
-                            if (container) {
-                                container.scrollTop = container.scrollHeight;
-                            }
-                        });
-                    }
-
-                    void prefetchOlderMessages(
-                        channelId,
-                        String(channel.workspace),
-                        nextCursor,
-                        nextCursorId
-                    );
-
-                    // 🔥 Mark channel as read since the user just opened it!
-                    markChannelRead(channel._id);
+                const loaded = await preloadChannelMessages(channelId);
+                if (cancelled || activeChannelIdRef.current !== channelId || !loaded) {
+                    return;
                 }
+
+                const nextFirstUnreadId =
+                    unreadCount > 0 && loaded.messages.length > 0
+                        ? getFirstUnreadMessageId(loaded.messages, unreadCount)
+                        : null;
+
+                setMessages(loaded.messages);
+                applyCursor(loaded.cursor, loaded.cursorId ?? null);
+                setSeenUsers(new Set(loaded.seenUsers));
+                setFirstUnreadId(nextFirstUnreadId);
+                setLoadingChannelMessages(false);
+
+                setCachedChannel(channelId, {
+                    ...loaded,
+                    firstUnreadId: nextFirstUnreadId,
+                });
+
+                scrollToBottomOnReady();
+                void prefetchOlderMessages(
+                    channelId,
+                    workspaceIdStr,
+                    loaded.cursor,
+                    loaded.cursorId ?? null
+                );
+                void markChannelRead(channelId);
             } finally {
-                if (!cancelled) {
+                if (!cancelled && activeChannelIdRef.current === channelId) {
                     setLoadingChannelMessages(false);
                 }
             }
         };
 
-        fetchMessages();
+        void loadColdChannel();
 
         return () => {
             cancelled = true;
         };
-    }, [channel._id, channel.workspace, userId, highlightMessageId, markChannelRead, getFirstUnreadMessageId, applyCursor, prefetchOlderMessages]);
+    }, [
+        channel._id,
+        channel.workspace,
+        userId,
+        highlightMessageId,
+        consumeUnreadCount,
+        clearUnreadCount,
+        getCachedChannel,
+        setCachedChannel,
+        seedCachedChannel,
+        preloadChannelMessages,
+        markChannelRead,
+        getFirstUnreadMessageId,
+        applyCursor,
+        prefetchOlderMessages,
+        initialMessages,
+        initialNextCursor,
+        initialNextCursorId,
+    ]);
 
     useEffect(() => {
         if (!channel?._id || loadingChannelMessages) return;
 
-        channelMessageCacheRef.current.set(String(channel._id), {
+        setCachedChannel(String(channel._id), {
             messages,
             cursor,
             cursorId,
@@ -657,7 +758,7 @@ export default function ChatArea({ channel }: { channel: any }) {
             seenUsers: Array.from(seenUsers),
             cachedAt: Date.now(),
         });
-    }, [channel?._id, messages, cursor, cursorId, firstUnreadId, seenUsers, loadingChannelMessages]);
+    }, [channel?._id, messages, cursor, cursorId, firstUnreadId, seenUsers, loadingChannelMessages, setCachedChannel]);
 
     // 🔥 Load more messages (pagination with early prefetch & zero scroll jump)
     const loadMoreMessages = useCallback(async () => {
@@ -767,17 +868,32 @@ export default function ChatArea({ channel }: { channel: any }) {
         };
     }, [loadMoreMessages]);
 
-    // 👥 Fetch members
+    // 👥 Fetch members only if not already provided by SSR for this workspace
     useEffect(() => {
+        const wsId = channel?.workspace ? String(channel.workspace) : "";
+        if (!wsId || loadedMembersWorkspaceRef.current === wsId) return;
+
+        let cancelled = false;
         const fetchMembers = async () => {
-            const res = await fetch(`/api/workspace/members?workspaceId=${channel.workspace}`);
-            const data = await res.json();
-            if (res.ok) setMembers(data.members);
+            try {
+                const res = await fetch(`/api/workspace/members?workspaceId=${wsId}`);
+                const data = await res.json();
+                if (res.ok && !cancelled) {
+                    loadedMembersWorkspaceRef.current = wsId;
+                    setMembers(data.members);
+                }
+            } catch {
+                // Ignore fetch failure
+            }
         };
-        if (channel?.workspace) fetchMembers();
+        void fetchMembers();
+
+        return () => {
+            cancelled = true;
+        };
     }, [channel?.workspace]);
 
-    // 🔥 FILE UPLOAD (PARALLEL)
+    // 🔥 FILE UPLOAD (PARALLEL + CLIENT THUMBNAILS)
     const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
         if (uploading) {
             showToast("Please wait for upload to finish", "error");
@@ -791,8 +907,17 @@ export default function ChatArea({ channel }: { channel: any }) {
             const results = await Promise.all(
                 files.map(async (file): Promise<Attachment | null> => {
                     try {
+                        const thumbBlob = await generateClientThumbnail(file);
                         const formData = new FormData();
                         formData.append("file", file);
+                        if (thumbBlob) {
+                            const thumbMimeExt = thumbBlob.type === "image/png" ? "png" : "jpg";
+                            formData.append(
+                                "thumbnail",
+                                thumbBlob,
+                                `thumb-${file.name}.${thumbMimeExt}`
+                            );
+                        }
 
                         const res = await fetch("/api/upload", {
                             method: "POST",
@@ -808,7 +933,9 @@ export default function ChatArea({ channel }: { channel: any }) {
 
                         return {
                             key: data.key,
+                            thumbnailKey: data.thumbnailKey,
                             url: data.url,
+                            thumbnailUrl: data.thumbnailUrl,
                             type: data.type,
                             name: data.name,
                             size: data.size,
@@ -854,13 +981,6 @@ export default function ChatArea({ channel }: { channel: any }) {
             const isCurrentChannel = msgChannelId === targetChannelId;
 
             if (!isCurrentChannel) {
-                window.dispatchEvent(
-                    new CustomEvent("channel-unread", {
-                        detail: {
-                            channelId: msg.channel,
-                        },
-                    })
-                );
                 return;
             }
 
@@ -938,7 +1058,6 @@ export default function ChatArea({ channel }: { channel: any }) {
         socket.on("message_reaction_update", handleReactionUpdate);
 
         return () => {
-            socket.emit("leave_channel", targetChannelId);
             socket.off("connect", joinChannelRoom);
             socket.off("receive_message", handleReceiveMessage);
             socket.off("user_typing", handleUserTyping);
@@ -1076,9 +1195,9 @@ export default function ChatArea({ channel }: { channel: any }) {
                     setMessages(updater);
                 }
 
-                const cached = channelMessageCacheRef.current.get(targetChannelId);
+                const cached = getCachedChannel(targetChannelId);
                 if (cached) {
-                    channelMessageCacheRef.current.set(targetChannelId, {
+                    setCachedChannel(targetChannelId, {
                         ...cached,
                         messages: updater(cached.messages),
                         cachedAt: Date.now(),
@@ -1094,7 +1213,15 @@ export default function ChatArea({ channel }: { channel: any }) {
                         content: outgoingContent,
                         channelId: targetChannelId,
                         workspaceId: targetWorkspaceId,
-                        attachments: outgoingAttachments,
+                        attachments: outgoingAttachments.map(
+                            ({ key, thumbnailKey, type, name, size }) => ({
+                                key,
+                                ...(thumbnailKey ? { thumbnailKey } : {}),
+                                type,
+                                name,
+                                size,
+                            })
+                        ),
                         clientTempId,
                     }),
                 });
@@ -1127,7 +1254,7 @@ export default function ChatArea({ channel }: { channel: any }) {
                 showToast(errMsg, "error");
             }
         },
-        []
+        [getCachedChannel, setCachedChannel]
     );
 
     // ✉️ Send message (optimistic + instant composer reset)
@@ -1690,18 +1817,73 @@ export default function ChatArea({ channel }: { channel: any }) {
                                                 return (
                                                     <img
                                                         key={i}
-                                                        src={att.url}
-                                                        alt="attachment"
-                                                        onClick={() => setLightboxImage(att.url)}
+                                                        src={att.thumbnailUrl || att.url}
+                                                        alt={att.name || "attachment"}
+                                                        loading="lazy"
+                                                        decoding="async"
+                                                        onClick={() =>
+                                                            setLightboxMedia({
+                                                                url: att.url,
+                                                                type: "image",
+                                                                name: att.name,
+                                                            })
+                                                        }
                                                         className="max-w-[240px] sm:max-w-[320px] max-h-[240px] sm:max-h-[320px] object-contain rounded-lg border border-gray-700 cursor-pointer hover:opacity-90 transition-opacity shadow-sm"
                                                     />
                                                 );
                                             }
                                             if (att.type?.startsWith("video")) {
                                                 return (
-                                                    <video key={i} controls className="max-w-[240px] sm:max-w-[320px] max-h-[240px] sm:max-h-[320px] rounded-lg border border-gray-700">
-                                                        <source src={att.url} />
-                                                    </video>
+                                                    <button
+                                                        key={i}
+                                                        type="button"
+                                                        onClick={() =>
+                                                            setLightboxMedia({
+                                                                url: att.url,
+                                                                type: "video",
+                                                                name: att.name,
+                                                            })
+                                                        }
+                                                        className="group/vid relative block w-[240px] sm:w-[300px] aspect-video overflow-hidden rounded-lg border border-gray-700 bg-gray-900/90 text-left cursor-pointer hover:border-indigo-500/50 transition-all shadow-sm"
+                                                        title={att.name || "Play video in full view"}
+                                                    >
+                                                        {att.thumbnailUrl ? (
+                                                            <img
+                                                                src={att.thumbnailUrl}
+                                                                alt={att.name || "video preview"}
+                                                                loading="lazy"
+                                                                decoding="async"
+                                                                className="h-full w-full object-cover opacity-85 group-hover/vid:opacity-100 group-hover/vid:scale-[1.02] transition-all duration-300"
+                                                            />
+                                                        ) : (
+                                                            <div
+                                                                className="h-full w-full flex flex-col items-center justify-center px-4 text-center"
+                                                                style={{
+                                                                    background:
+                                                                        "radial-gradient(circle at 50% 45%, rgba(99,102,241,0.18), rgba(15,23,42,0.95) 75%)",
+                                                                }}
+                                                            >
+                                                                <span className="mt-10 text-xs text-gray-300 truncate max-w-full">
+                                                                    {att.name || "Video attachment"}
+                                                                </span>
+                                                            </div>
+                                                        )}
+                                                        <div className="absolute inset-0 flex items-center justify-center bg-black/25 group-hover/vid:bg-black/15 transition-colors">
+                                                            <div className="w-11 h-11 rounded-full bg-black/65 border border-white/25 backdrop-blur-md flex items-center justify-center text-white shadow-lg group-hover/vid:scale-110 transition-transform">
+                                                                <Play size={18} className="ml-0.5 fill-white" />
+                                                            </div>
+                                                        </div>
+                                                        <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between gap-2 pointer-events-none">
+                                                            <span className="truncate rounded bg-black/65 px-2 py-0.5 text-[10px] font-medium text-gray-200 backdrop-blur-sm">
+                                                                {att.name || "Video"}
+                                                            </span>
+                                                            {att.size ? (
+                                                                <span className="shrink-0 rounded bg-black/65 px-1.5 py-0.5 text-[10px] text-gray-300 backdrop-blur-sm">
+                                                                    {formatFileSize(att.size)}
+                                                                </span>
+                                                            ) : null}
+                                                        </div>
+                                                    </button>
                                                 );
                                             }
                                             return (
@@ -2488,32 +2670,77 @@ export default function ChatArea({ channel }: { channel: any }) {
                 )}
             </AnimatePresence>
 
-            {/* Image Lightbox */}
+            {/* Full-Viewport Media Lightbox (Images & Videos) */}
             <AnimatePresence>
-                {lightboxImage && (
+                {lightboxMedia && (
                     <motion.div
                         initial={{ opacity: 0 }}
                         animate={{ opacity: 1 }}
                         exit={{ opacity: 0 }}
-                        className="fixed inset-0 z-[2000] flex items-center justify-center p-4 sm:p-8 bg-black/90 backdrop-blur-sm"
-                        onClick={() => setLightboxImage(null)}
+                        className="fixed inset-0 z-[2000] flex flex-col items-center justify-center p-4 sm:p-8 bg-black/92 backdrop-blur-md"
+                        onClick={() => setLightboxMedia(null)}
                     >
-                        <button
-                            onClick={() => setLightboxImage(null)}
-                            className="absolute top-6 right-6 p-2 bg-white/10 hover:bg-white/20 rounded-full text-white transition-colors z-10"
-                        >
-                            <X size={24} />
-                        </button>
-                        <motion.img
-                            initial={{ scale: 0.9, opacity: 0 }}
-                            animate={{ scale: 1, opacity: 1 }}
-                            exit={{ scale: 0.9, opacity: 0 }}
-                            transition={{ type: "spring", damping: 25, stiffness: 300 }}
-                            src={lightboxImage}
-                            alt="Fullscreen attachment"
-                            className="max-w-full max-h-full object-contain rounded-lg shadow-2xl"
+                        <div
+                            className="absolute top-4 left-4 right-4 flex items-center justify-between gap-4 z-10"
                             onClick={(e) => e.stopPropagation()}
-                        />
+                        >
+                            <span className="truncate text-sm font-medium text-gray-200 max-w-md px-3 py-1.5 rounded-full bg-white/10 backdrop-blur-md">
+                                {lightboxMedia.name || (lightboxMedia.type === "video" ? "Video Preview" : "Image Preview")}
+                            </span>
+                            <div className="flex items-center gap-2">
+                                <a
+                                    href={lightboxMedia.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="p-2.5 bg-white/10 hover:bg-white/20 rounded-full text-white transition-colors"
+                                    title="Open original in new tab"
+                                >
+                                    <ExternalLink size={18} />
+                                </a>
+                                <a
+                                    href={lightboxMedia.url}
+                                    download={lightboxMedia.name}
+                                    className="p-2.5 bg-white/10 hover:bg-white/20 rounded-full text-white transition-colors"
+                                    title="Download original"
+                                >
+                                    <Download size={18} />
+                                </a>
+                                <button
+                                    type="button"
+                                    onClick={() => setLightboxMedia(null)}
+                                    className="p-2.5 bg-white/10 hover:bg-white/20 rounded-full text-white transition-colors"
+                                    title="Close"
+                                >
+                                    <X size={20} />
+                                </button>
+                            </div>
+                        </div>
+
+                        {lightboxMedia.type === "video" ? (
+                            <motion.video
+                                initial={{ scale: 0.94, opacity: 0 }}
+                                animate={{ scale: 1, opacity: 1 }}
+                                exit={{ scale: 0.94, opacity: 0 }}
+                                transition={{ type: "spring", damping: 25, stiffness: 300 }}
+                                src={lightboxMedia.url}
+                                controls
+                                autoPlay
+                                playsInline
+                                className="max-w-full max-h-[85vh] rounded-xl shadow-2xl border border-white/10 bg-black"
+                                onClick={(e) => e.stopPropagation()}
+                            />
+                        ) : (
+                            <motion.img
+                                initial={{ scale: 0.9, opacity: 0 }}
+                                animate={{ scale: 1, opacity: 1 }}
+                                exit={{ scale: 0.9, opacity: 0 }}
+                                transition={{ type: "spring", damping: 25, stiffness: 300 }}
+                                src={lightboxMedia.url}
+                                alt={lightboxMedia.name || "Fullscreen attachment"}
+                                className="max-w-full max-h-[88vh] object-contain rounded-lg shadow-2xl"
+                                onClick={(e) => e.stopPropagation()}
+                            />
+                        )}
                     </motion.div>
                 )}
             </AnimatePresence>

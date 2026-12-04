@@ -35,6 +35,7 @@ const csp = [
     "'unsafe-inline'",
     "'unsafe-eval'",
     "https://vercel.live",
+    "https://va.vercel-scripts.com",
     "https://challenges.cloudflare.com",
   ],
   [
@@ -52,6 +53,8 @@ const csp = [
     appOrigin,
     "https://api.openai.com",
     "https://vercel.live",
+    "https://va.vercel-scripts.com",
+    "https://vitals.vercel-insights.com",
     "https://*.vercel.app",
     "https://*.amazonaws.com",
     "https://challenges.cloudflare.com",

@@ -2,6 +2,7 @@ import mongoose, { Schema, models, model } from "mongoose";
 
 export interface IAttachment {
   key: string;
+  thumbnailKey?: string;
   type: "image" | "video" | "file";
   name?: string;
   size?: number;
@@ -29,6 +30,10 @@ const AttachmentSchema = new Schema<IAttachment>(
     key: {
       type: String,
       required: true,
+    },
+
+    thumbnailKey: {
+      type: String,
     },
 
     type: {

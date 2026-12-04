@@ -9,6 +9,7 @@ export const sendMessageSchema = z.object({
   attachments: z.array(
     z.object({
       key: z.string(),
+      thumbnailKey: z.string().optional(),
       type: z.enum(["image", "video", "file"]),
       name: z.string().optional(),
       size: z.number().optional(),

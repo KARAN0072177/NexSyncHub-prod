@@ -30,6 +30,7 @@ import {
 import UserMenu from "@/components/layout/UserMenu";
 import { motion, AnimatePresence } from "framer-motion";
 import { socket } from "@/lib/socket";
+import { useWorkspaceData } from "./WorkspaceDataProvider";
 
 /* ─── design tokens ──────────────────────────────────────────────────────── */
 const T = {
@@ -41,12 +42,6 @@ const T = {
     borderHi: "rgba(255,255,255,0.12)",
     text:     "#F8FAFC",
     muted:    "#94A3B8",
-};
-
-type WorkspaceChannel = {
-    _id: string;
-    name?: string;
-    isSystem?: boolean;
 };
 
 type WorkspaceSummary = {
@@ -74,12 +69,16 @@ export default function WorkspaceSidebar({
     role: string;
     initialWorkspace?: WorkspaceSummary | null;
 }) {
+    const {
+        channels,
+        addChannel,
+        unreadCounts,
+        clearUnreadCount,
+        incrementUnreadCount,
+        preloadChannelMessages,
+        appendMessageToCachedChannel,
+    } = useWorkspaceData();
 
-    const [channels, setChannels] =
-        useState<WorkspaceChannel[]>([]);
-
-    const [unreadCounts, setUnreadCounts] =
-        useState<Record<string, number>>({});
     const { data: session } =
         useSession();
 
@@ -125,66 +124,31 @@ export default function WorkspaceSidebar({
         return sender._id || sender.id || null;
     }, []);
 
-    // 🔥 Fetch channels & unread counts (skip redundant workspace fetch when server provided it)
+    // 🔥 Fetch workspace metadata ONLY when not supplied by layout
     useEffect(() => {
+        if (initialWorkspace) return;
         let cancelled = false;
 
-        const fetchChannels =
-            async () => {
+        const fetchWorkspaceSummary = async () => {
+            try {
+                const wsRes = await fetch(`/api/workspace/${workspaceId}`);
+                if (!wsRes.ok || cancelled) return;
 
-                const [
-                    res,
-                    unreadRes,
-                    wsRes,
-                ] = await Promise.all([
-                    fetch(
-                        `/api/channel/list?workspaceId=${workspaceId}`
-                    ),
-                    fetch(
-                        `/api/channel/unread-counts?workspaceId=${workspaceId}`
-                    ),
-                    initialWorkspace
-                        ? Promise.resolve(null)
-                        : fetch(`/api/workspace/${workspaceId}`),
-                ]);
-
-                if (cancelled) return;
-
-                const data =
-                    await res.json() as {
-                        channels?: WorkspaceChannel[];
-                    };
-
-                if (res.ok && !cancelled) {
-                    setChannels(data.channels || []);
+                const wsData = (await wsRes.json()) as {
+                    workspace?: WorkspaceSummary;
+                };
+                if (wsData.workspace && !cancelled) {
+                    setFetchedWorkspace({
+                        workspaceId,
+                        data: wsData.workspace,
+                    });
                 }
+            } catch {
+                // Ignore fallback fetch errors
+            }
+        };
 
-                // 🔥 Fetch unread counts
-                const unreadData =
-                    await unreadRes.json();
-
-                if (unreadRes.ok && !cancelled) {
-                    setUnreadCounts(
-                        unreadData.unreadCounts
-                    );
-                }
-
-                // 🔥 Fetch workspace details only when not passed from server
-                if (wsRes && wsRes.ok && !cancelled) {
-                    const wsData = await wsRes.json() as {
-                        workspace?: WorkspaceSummary;
-                    };
-                    if (wsData.workspace) {
-                        setFetchedWorkspace({
-                            workspaceId,
-                            data: wsData.workspace,
-                        });
-                    }
-                }
-
-            };
-
-        fetchChannels();
+        void fetchWorkspaceSummary();
 
         return () => {
             cancelled = true;
@@ -193,66 +157,70 @@ export default function WorkspaceSidebar({
 
     // 🔥 Listen for read updates
     useEffect(() => {
-
-        const handler =
-            (event: Event) => {
-
-                const channelId =
-                    (event as CustomEvent<{ channelId: string }>).detail.channelId;
-
-                setUnreadCounts(
-                    (prev) => ({
-                        ...prev,
-                        [channelId]: 0,
-                    })
-                );
-
-            };
-
-        window.addEventListener(
-            "channel-read",
-            handler
-        );
-
-        return () => {
-
-            window.removeEventListener(
-                "channel-read",
-                handler
-            );
-
+        const handler = (event: Event) => {
+            const channelId =
+                (event as CustomEvent<{ channelId: string }>).detail.channelId;
+            clearUnreadCount(channelId);
         };
 
-    }, []);
+        window.addEventListener("channel-read", handler);
 
-    // 🔥 Listen to message sockets for every visible channel.
+        return () => {
+            window.removeEventListener("channel-read", handler);
+        };
+    }, [clearUnreadCount]);
+
+    // 🔥 Keep workspace channel rooms joined across channel switches, clean up on workspace exit
     useEffect(() => {
         if (!channels.length) return;
 
-        channels.forEach((channel) => {
-            socket.emit(
-                "join_channel",
-                channel._id
-            );
-        });
+        const joinRooms = () => {
+            channels.forEach((channel) => {
+                socket.emit("join_channel", channel._id);
+            });
+        };
+
+        joinRooms();
+        socket.on("connect", joinRooms);
+
+        return () => {
+            socket.off("connect", joinRooms);
+            channels.forEach((channel) => {
+                socket.emit("leave_channel", channel._id);
+            });
+        };
+    }, [channels]);
+
+    // 🔥 Listen to message sockets for unread badges + live preload cache sync
+    useEffect(() => {
+        if (!channels.length) return;
 
         const handler = (message: SocketMessage) => {
-            const channelId =
-                String(message?.channel || "");
-
+            const channelId = String(message?.channel || "");
             if (!channelId) return;
 
-            const isKnownChannel =
-                channels.some(
-                    (channel) =>
-                        String(channel._id) === channelId
-                );
-
+            const isKnownChannel = channels.some(
+                (channel) => String(channel._id) === channelId
+            );
             if (!isKnownChannel) return;
 
-            const senderId =
-                getSenderId(message);
+            const currentActiveChannelId =
+                activeChannelId ||
+                (pathname === `/workspace/${workspaceId}`
+                    ? channels[0]?._id
+                    : null);
 
+            const isCurrentActiveChannel =
+                channelId === String(currentActiveChannelId || "");
+
+            if (!isCurrentActiveChannel) {
+                appendMessageToCachedChannel(
+                    channelId,
+                    message as Record<string, unknown>
+                );
+            }
+
+            const senderId = getSenderId(message);
             if (
                 senderId &&
                 session?.user?.id &&
@@ -261,79 +229,45 @@ export default function WorkspaceSidebar({
                 return;
             }
 
-            const currentActiveChannelId =
-                activeChannelId ||
-                (
-                    pathname === `/workspace/${workspaceId}`
-                        ? channels[0]?._id
-                        : null
-                );
-
-            if (channelId === String(currentActiveChannelId || "")) {
-                setUnreadCounts((prev) => ({
-                    ...prev,
-                    [channelId]: 0,
-                }));
+            if (isCurrentActiveChannel) {
+                clearUnreadCount(channelId);
                 return;
             }
 
-            setUnreadCounts((prev) => ({
-                ...prev,
-                [channelId]:
-                    (prev[channelId] || 0) + 1,
-            }));
+            incrementUnreadCount(channelId);
         };
 
-        socket.on(
-            "receive_message",
-            handler
-        );
+        socket.on("receive_message", handler);
 
         return () => {
-            socket.off(
-                "receive_message",
-                handler
-            );
+            socket.off("receive_message", handler);
         };
-    }, [channels, activeChannelId, getSenderId, pathname, session?.user?.id, workspaceId]);
+    }, [
+        channels,
+        activeChannelId,
+        getSenderId,
+        pathname,
+        session?.user?.id,
+        workspaceId,
+        clearUnreadCount,
+        incrementUnreadCount,
+        appendMessageToCachedChannel,
+    ]);
 
     // 🔥 Listen for unread increments
     useEffect(() => {
-
-        const handler =
-            (event: Event) => {
-
-                const channelId =
-                    (event as CustomEvent<{ channelId: string }>).detail.channelId;
-
-                setUnreadCounts(
-                    (prev) => ({
-
-                        ...prev,
-
-                        [channelId]:
-                            (prev[channelId] || 0) + 1,
-
-                    })
-                );
-
-            };
-
-        window.addEventListener(
-            "channel-unread",
-            handler
-        );
-
-        return () => {
-
-            window.removeEventListener(
-                "channel-unread",
-                handler
-            );
-
+        const handler = (event: Event) => {
+            const channelId =
+                (event as CustomEvent<{ channelId: string }>).detail.channelId;
+            incrementUnreadCount(channelId);
         };
 
-    }, []);
+        window.addEventListener("channel-unread", handler);
+
+        return () => {
+            window.removeEventListener("channel-unread", handler);
+        };
+    }, [incrementUnreadCount]);
 
     // 🔥 Create channel
     const createChannel =
@@ -363,24 +297,15 @@ export default function WorkspaceSidebar({
             const data =
                 await res.json();
 
-            if (res.ok) {
+            if (res.ok && data.channel) {
 
-                setChannels((prev) => [
-                    ...prev,
-                    data.channel,
-                ]);
-
-                window.dispatchEvent(
-                    new CustomEvent("channel-created", {
-                        detail: { channel: data.channel },
-                    })
-                );
+                addChannel(data.channel);
 
                 setChannelName("");
 
                 setShowModal(false);
 
-            } else {
+            } else if (!res.ok) {
 
                 alert(data.error);
 
@@ -526,13 +451,35 @@ export default function WorkspaceSidebar({
                                         key={ch._id}
                                         href={`/workspace/${workspaceId}?channel=${ch._id}`}
                                         prefetch={false}
-                                        onMouseEnter={() => router.prefetch(`/workspace/${workspaceId}?channel=${ch._id}`)}
-                                        onFocus={() => router.prefetch(`/workspace/${workspaceId}?channel=${ch._id}`)}
-                                        onClick={() => {
-                                            setUnreadCounts((prev) => ({
-                                                ...prev,
-                                                [ch._id]: 0,
-                                            }));
+                                        onMouseEnter={() => {
+                                            void preloadChannelMessages(ch._id);
+                                            if (pathname !== `/workspace/${workspaceId}`) {
+                                                router.prefetch(`/workspace/${workspaceId}?channel=${ch._id}`);
+                                            }
+                                        }}
+                                        onFocus={() => {
+                                            void preloadChannelMessages(ch._id);
+                                            if (pathname !== `/workspace/${workspaceId}`) {
+                                                router.prefetch(`/workspace/${workspaceId}?channel=${ch._id}`);
+                                            }
+                                        }}
+                                        onClick={(e) => {
+                                            clearUnreadCount(ch._id);
+                                            if (
+                                                pathname === `/workspace/${workspaceId}` &&
+                                                !e.metaKey &&
+                                                !e.ctrlKey &&
+                                                !e.shiftKey &&
+                                                !e.altKey &&
+                                                e.button === 0
+                                            ) {
+                                                e.preventDefault();
+                                                window.history.pushState(
+                                                    null,
+                                                    "",
+                                                    `/workspace/${workspaceId}?channel=${ch._id}`
+                                                );
+                                            }
                                         }}
                                         className="relative w-full flex items-center gap-3 pl-3 pr-8 py-2.5 rounded-xl text-sm font-semibold transition-all group hover:bg-white/5 cursor-pointer"
                                         style={isActive ? { background: T.accentLo, color: T.accent, border: `1px solid ${T.accentMd}` } : { background: "transparent", color: T.muted, border: "1px solid transparent" }}
