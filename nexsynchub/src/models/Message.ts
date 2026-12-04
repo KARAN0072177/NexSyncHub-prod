@@ -116,6 +116,7 @@ const MessageSchema = new Schema<IMessage>(
 MessageSchema.index({
   channel: 1,
   createdAt: -1,
+  _id: -1,
 });
 
 // 🔥 Prevent empty messages
@@ -123,7 +124,11 @@ MessageSchema.index({
 
 MessageSchema.pre(
   "validate",
-  function (this: any) {
+  function (this: {
+    type?: string;
+    content?: string;
+    attachments: IAttachment[];
+  }) {
     if (this.type === "system") {
       return;
     }

@@ -1,10 +1,10 @@
 // ChatArea.tsx
 "use client";
 
-import { useEffect, useState, useRef, useCallback, Fragment, useLayoutEffect } from "react";
-import { io } from "socket.io-client";
+import { useEffect, useState, useRef, useCallback, Fragment, useLayoutEffect, useMemo } from "react";
 import { useSession } from "next-auth/react";
 import { useSearchParams } from "next/navigation";
+import { socket } from "@/lib/socket";
 import {
     Send,
     Paperclip,
@@ -24,6 +24,9 @@ import {
     Mail,
     CalendarDays,
     BadgeCheck,
+    Clock,
+    RotateCcw,
+    AlertCircle,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -40,6 +43,7 @@ type Attachment = {
 type ChannelMessageCache = {
     messages: any[];
     cursor: string | null;
+    cursorId?: string | null;
     firstUnreadId: string | null;
     seenUsers: string[];
     cachedAt: number;
@@ -47,11 +51,76 @@ type ChannelMessageCache = {
 
 type OlderMessagesBuffer = {
     cursor: string;
+    cursorId?: string | null;
     messages: any[];
     nextCursor: string | null;
+    nextCursorId?: string | null;
 };
 
-const MESSAGE_BATCH_SIZE = 35;
+const MESSAGE_BATCH_SIZE = 50;
+const SCROLL_PREFETCH_THRESHOLD_PX = 750;
+const MARK_READ_DEBOUNCE_MS = 1500;
+const TYPING_EMIT_THROTTLE_MS = 1000;
+
+function formatFileSize(bytes?: number) {
+    if (!bytes) return "";
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function mergeServerMessage(
+    list: Record<string, unknown>[],
+    serverMsg: Record<string, unknown>,
+    clientTempId?: string
+): Record<string, unknown>[] {
+    const resolvedTempId =
+        clientTempId ||
+        (typeof serverMsg?.clientTempId === "string" ? serverMsg.clientTempId : undefined);
+    const serverId = serverMsg?._id ? String(serverMsg._id) : "";
+    const hasServerId = Boolean(
+        serverId && list.some((item) => String(item._id) === serverId)
+    );
+
+    if (resolvedTempId) {
+        const hasTemp = list.some(
+            (item) =>
+                item.clientTempId === resolvedTempId ||
+                String(item._id) === String(resolvedTempId)
+        );
+
+        if (hasTemp) {
+            const mergedItem = { ...serverMsg, clientTempId: resolvedTempId };
+            return list.reduce<Record<string, unknown>[]>((acc, item) => {
+                const matchesTemp =
+                    item.clientTempId === resolvedTempId ||
+                    String(item._id) === String(resolvedTempId);
+                const matchesServer = Boolean(serverId && String(item._id) === serverId);
+
+                if (matchesTemp) {
+                    if (!serverId || !acc.some((x) => String(x._id) === serverId)) {
+                        acc.push(mergedItem);
+                    }
+                    return acc;
+                }
+
+                if (matchesServer && hasServerId) {
+                    acc.push(mergedItem);
+                    return acc;
+                }
+
+                acc.push(item);
+                return acc;
+            }, []);
+        }
+    }
+
+    if (hasServerId) {
+        return list;
+    }
+
+    return [...list, serverMsg];
+}
 
 function ChatMessagesSkeleton() {
     const rows = [
@@ -135,13 +204,12 @@ function ChatMessagesSkeleton() {
 export default function ChatArea({ channel }: { channel: any }) {
     const [messages, setMessages] = useState<any[]>([]);
     const [content, setContent] = useState("");
-    const [loading, setLoading] = useState(false);
     const [loadingChannelMessages, setLoadingChannelMessages] = useState(false);
     const [typingUsers, setTypingUsers] = useState<any[]>([]);
-    const typingTimeout = useRef<any>(null);
+    const typingTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const lastTypingEmitRef = useRef<number>(0);
     const [seenUsers, setSeenUsers] = useState<Set<string>>(new Set());
     const fileInputRef = useRef<HTMLInputElement>(null);
-    const socketRef = useRef<any>(null);
     const [uploading, setUploading] = useState(false);
     const [selectedMessage, setSelectedMessage] = useState<any>(null);
     const [showTaskModal, setShowTaskModal] = useState(false);
@@ -151,6 +219,7 @@ export default function ChatArea({ channel }: { channel: any }) {
     const [attachments, setAttachments] = useState<Attachment[]>([]);
     const [isDraggingOver, setIsDraggingOver] = useState(false);
     const [cursor, setCursor] = useState<string | null>(null);
+    const [cursorId, setCursorId] = useState<string | null>(null);
     const [loadingMore, setLoadingMore] = useState(false);
     const [firstUnreadId, setFirstUnreadId] = useState<string | null>(null);
     const [showScrollBottom, setShowScrollBottom] = useState(false);
@@ -180,11 +249,33 @@ export default function ChatArea({ channel }: { channel: any }) {
     const bottomRef = useRef<HTMLDivElement>(null);
     const messagesContainerRef = useRef<HTMLDivElement>(null);
     const prevScrollRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
+    const skipAutoScrollRef = useRef(false);
+    const messagesRef = useRef<any[]>([]);
+    const cursorRef = useRef<string | null>(null);
+    const cursorIdRef = useRef<string | null>(null);
     const channelMessageCacheRef = useRef<Map<string, ChannelMessageCache>>(new Map());
     const olderMessagesBufferRef = useRef<Map<string, OlderMessagesBuffer>>(new Map());
-    const prefetchingOlderRef = useRef<Set<string>>(new Set());
+    const prefetchPromisesRef = useRef<Map<string, Promise<OlderMessagesBuffer | null>>>(new Map());
     const loadingMoreLockRef = useRef(false);
+    const activeChannelIdRef = useRef<string>(channel?._id ? String(channel._id) : "");
+    const activeWorkspaceIdRef = useRef<string>(channel?.workspace ? String(channel.workspace) : "");
+    const markReadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const pendingReadChannelRef = useRef<string | null>(null);
     const { data: session } = useSession();
+
+    useEffect(() => {
+        messagesRef.current = messages;
+    }, [messages]);
+
+    const applyCursor = useCallback(
+        (nextCursor: string | null, nextCursorId: string | null = null) => {
+            cursorRef.current = nextCursor;
+            cursorIdRef.current = nextCursorId;
+            setCursor(nextCursor);
+            setCursorId(nextCursorId);
+        },
+        []
+    );
 
     const userId = session?.user?.id;
     const username = session?.user?.username;
@@ -257,57 +348,137 @@ export default function ChatArea({ channel }: { channel: any }) {
         []
     );
 
-    const prefetchOlderMessages = useCallback(async (
-        channelId: string,
-        cursorToPrefetch: string | null
-    ) => {
-        if (!channelId || !cursorToPrefetch) return;
+    const scheduleMarkChannelRead = useCallback(
+        (channelId: string) => {
+            if (!channelId) return;
 
-        const prefetchKey =
-            `${channelId}:${cursorToPrefetch}`;
-        const existingBuffer =
-            olderMessagesBufferRef.current.get(channelId);
+            if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+                pendingReadChannelRef.current = channelId;
+                return;
+            }
 
-        if (
-            existingBuffer?.cursor === cursorToPrefetch ||
-            prefetchingOlderRef.current.has(prefetchKey)
-        ) {
-            return;
-        }
+            if (markReadTimerRef.current) {
+                clearTimeout(markReadTimerRef.current);
+            }
 
-        prefetchingOlderRef.current.add(prefetchKey);
+            markReadTimerRef.current = setTimeout(() => {
+                markReadTimerRef.current = null;
+                pendingReadChannelRef.current = null;
+                void markChannelRead(channelId);
+            }, MARK_READ_DEBOUNCE_MS);
+        },
+        [markChannelRead]
+    );
 
-        try {
-            const res = await fetch(
-                `/api/message/list?channelId=${channelId}&cursor=${cursorToPrefetch}&limit=${MESSAGE_BATCH_SIZE}`
-            );
+    const prefetchOlderMessages = useCallback(
+        async (
+            channelId: string,
+            workspaceId: string,
+            cursorToPrefetch: string | null,
+            cursorIdToPrefetch: string | null = null
+        ): Promise<OlderMessagesBuffer | null> => {
+            if (!channelId || !cursorToPrefetch) return null;
 
-            const data = await res.json();
+            const normalizedCursorId = cursorIdToPrefetch ?? null;
+            const prefetchKey = `${channelId}:${cursorToPrefetch}:${normalizedCursorId || ""}`;
+            const existingBuffer = olderMessagesBufferRef.current.get(channelId);
 
-            if (!res.ok) return;
+            if (
+                existingBuffer?.cursor === cursorToPrefetch &&
+                (existingBuffer.cursorId ?? null) === normalizedCursorId
+            ) {
+                return existingBuffer;
+            }
 
-            olderMessagesBufferRef.current.set(channelId, {
-                cursor: cursorToPrefetch,
-                messages: data.messages ?? [],
-                nextCursor: data.nextCursor ?? null,
-            });
-        } catch (error) {
-            console.error("Failed to prefetch older messages:", error);
-        } finally {
-            prefetchingOlderRef.current.delete(prefetchKey);
-        }
-    }, []);
+            const existingPromise = prefetchPromisesRef.current.get(prefetchKey);
+            if (existingPromise) {
+                return existingPromise;
+            }
+
+            const fetchPromise = (async (): Promise<OlderMessagesBuffer | null> => {
+                try {
+                    const params = new URLSearchParams({
+                        channelId,
+                        cursor: cursorToPrefetch,
+                        limit: String(MESSAGE_BATCH_SIZE),
+                    });
+                    if (workspaceId) {
+                        params.set("workspaceId", workspaceId);
+                    }
+                    if (normalizedCursorId) {
+                        params.set("cursorId", normalizedCursorId);
+                    }
+
+                    const res = await fetch(`/api/message/list?${params.toString()}`);
+                    const data = await res.json();
+
+                    if (!res.ok) return null;
+
+                    const bufferEntry: OlderMessagesBuffer = {
+                        cursor: cursorToPrefetch,
+                        cursorId: normalizedCursorId,
+                        messages: data.messages ?? [],
+                        nextCursor: data.nextCursor ?? null,
+                        nextCursorId: data.nextCursorId ?? null,
+                    };
+
+                    olderMessagesBufferRef.current.set(channelId, bufferEntry);
+                    return bufferEntry;
+                } catch (error) {
+                    console.error("Failed to prefetch older messages:", error);
+                    return null;
+                } finally {
+                    prefetchPromisesRef.current.delete(prefetchKey);
+                }
+            })();
+
+            prefetchPromisesRef.current.set(prefetchKey, fetchPromise);
+            return fetchPromise;
+        },
+        []
+    );
 
     const searchParams = useSearchParams();
     const highlightMessageId = searchParams.get("message");
 
-    // 🔥 INIT SOCKET (ONLY ONCE)
     useEffect(() => {
-        socketRef.current = io(process.env.NEXT_PUBLIC_SOCKET_URL!);
-        return () => {
-            socketRef.current?.disconnect();
+        activeChannelIdRef.current = channel?._id ? String(channel._id) : "";
+        activeWorkspaceIdRef.current = channel?.workspace ? String(channel.workspace) : "";
+        loadingMoreLockRef.current = false;
+        setLoadingMore(false);
+        if (markReadTimerRef.current) {
+            clearTimeout(markReadTimerRef.current);
+            markReadTimerRef.current = null;
+        }
+        pendingReadChannelRef.current = null;
+        lastTypingEmitRef.current = 0;
+        if (typingTimeout.current) {
+            clearTimeout(typingTimeout.current);
+            typingTimeout.current = null;
+        }
+    }, [channel?._id, channel?.workspace]);
+
+    useEffect(() => {
+        const handleVisibilityChange = () => {
+            if (
+                document.visibilityState === "visible" &&
+                pendingReadChannelRef.current &&
+                pendingReadChannelRef.current === activeChannelIdRef.current
+            ) {
+                const targetChannelId = pendingReadChannelRef.current;
+                pendingReadChannelRef.current = null;
+                scheduleMarkChannelRead(targetChannelId);
+            }
         };
-    }, []);
+
+        document.addEventListener("visibilitychange", handleVisibilityChange);
+        return () => {
+            document.removeEventListener("visibilitychange", handleVisibilityChange);
+            if (markReadTimerRef.current) {
+                clearTimeout(markReadTimerRef.current);
+            }
+        };
+    }, [scheduleMarkChannelRead]);
 
     useEffect(() => {
         return () => {
@@ -353,14 +524,19 @@ export default function ChatArea({ channel }: { channel: any }) {
 
         if (cached) {
             setMessages(cached.messages);
-            setCursor(cached.cursor);
+            applyCursor(cached.cursor, cached.cursorId ?? null);
             setFirstUnreadId(cached.firstUnreadId);
             setSeenUsers(new Set(cached.seenUsers));
             setLoadingChannelMessages(false);
-            prefetchOlderMessages(channelId, cached.cursor);
+            void prefetchOlderMessages(
+                channelId,
+                String(channel.workspace),
+                cached.cursor,
+                cached.cursorId ?? null
+            );
         } else {
             setMessages([]);
-            setCursor(null);
+            applyCursor(null, null);
             setSeenUsers(new Set());
             setFirstUnreadId(null);
             setLoadingChannelMessages(true);
@@ -371,7 +547,7 @@ export default function ChatArea({ channel }: { channel: any }) {
                 const [unreadRes, res] =
                     await Promise.all([
                         fetch(`/api/channel/unread-counts?workspaceId=${channel.workspace}`),
-                        fetch(`/api/message/list?channelId=${channel._id}&limit=${MESSAGE_BATCH_SIZE}`),
+                        fetch(`/api/message/list?channelId=${channel._id}&workspaceId=${channel.workspace}&limit=${MESSAGE_BATCH_SIZE}`),
                     ]);
 
                 const unreadData = await unreadRes.json();
@@ -386,12 +562,14 @@ export default function ChatArea({ channel }: { channel: any }) {
                         data.messages ?? [];
                     const nextCursor =
                         data.nextCursor ?? null;
+                    const nextCursorId =
+                        data.nextCursorId ?? null;
                     const initialSeen = new Set<string>();
                     let nextFirstUnreadId: string | null =
                         null;
 
                     setMessages(nextMessages);
-                    setCursor(nextCursor);
+                    applyCursor(nextCursor, nextCursorId);
 
                     if (nextMessages.length > 0) {
                         const lastMsg = nextMessages[nextMessages.length - 1];
@@ -429,12 +607,27 @@ export default function ChatArea({ channel }: { channel: any }) {
                     channelMessageCacheRef.current.set(channelId, {
                         messages: nextMessages,
                         cursor: nextCursor,
+                        cursorId: nextCursorId,
                         firstUnreadId: nextFirstUnreadId,
                         seenUsers: Array.from(initialSeen),
                         cachedAt: Date.now(),
                     });
 
-                    prefetchOlderMessages(channelId, nextCursor);
+                    if (!cached && !highlightMessageId) {
+                        requestAnimationFrame(() => {
+                            const container = messagesContainerRef.current;
+                            if (container) {
+                                container.scrollTop = container.scrollHeight;
+                            }
+                        });
+                    }
+
+                    void prefetchOlderMessages(
+                        channelId,
+                        String(channel.workspace),
+                        nextCursor,
+                        nextCursorId
+                    );
 
                     // 🔥 Mark channel as read since the user just opened it!
                     markChannelRead(channel._id);
@@ -451,7 +644,7 @@ export default function ChatArea({ channel }: { channel: any }) {
         return () => {
             cancelled = true;
         };
-    }, [channel._id, channel.workspace, userId, markChannelRead, getFirstUnreadMessageId]);
+    }, [channel._id, channel.workspace, userId, highlightMessageId, markChannelRead, getFirstUnreadMessageId, applyCursor, prefetchOlderMessages]);
 
     useEffect(() => {
         if (!channel?._id || loadingChannelMessages) return;
@@ -459,26 +652,29 @@ export default function ChatArea({ channel }: { channel: any }) {
         channelMessageCacheRef.current.set(String(channel._id), {
             messages,
             cursor,
+            cursorId,
             firstUnreadId,
             seenUsers: Array.from(seenUsers),
             cachedAt: Date.now(),
         });
-    }, [channel?._id, messages, cursor, firstUnreadId, seenUsers, loadingChannelMessages]);
+    }, [channel?._id, messages, cursor, cursorId, firstUnreadId, seenUsers, loadingChannelMessages]);
 
-    // 🔥 Load more messages (pagination)
-
+    // 🔥 Load more messages (pagination with early prefetch & zero scroll jump)
     const loadMoreMessages = useCallback(async () => {
-        if (!cursor || loadingMore || loadingMoreLockRef.current) return;
+        const currentCursor = cursorRef.current;
+        const currentCursorId = cursorIdRef.current;
+        const channelId = activeChannelIdRef.current;
+        const workspaceId = activeWorkspaceIdRef.current;
 
-        const channelId =
-            String(channel._id);
-        const bufferedBatch =
-            olderMessagesBufferRef.current.get(channelId);
+        if (!currentCursor || !channelId || loadingMoreLockRef.current) return;
+
         const container = messagesContainerRef.current;
-
         loadingMoreLockRef.current = true;
 
-        if (bufferedBatch?.cursor === cursor) {
+        const applyPrependedBatch = (batch: OlderMessagesBuffer) => {
+            if (activeChannelIdRef.current !== channelId) return;
+
+            skipAutoScrollRef.current = true;
             if (container) {
                 prevScrollRef.current = {
                     scrollHeight: container.scrollHeight,
@@ -489,54 +685,54 @@ export default function ChatArea({ channel }: { channel: any }) {
             olderMessagesBufferRef.current.delete(channelId);
 
             setMessages((prev) => {
-                const existingIds = new Set(prev.map((m) => m._id));
-                const newMessages = bufferedBatch.messages.filter(
-                    (m: any) => !existingIds.has(m._id)
+                const existingIds = new Set(prev.map((m) => String(m._id)));
+                const newMessages = batch.messages.filter(
+                    (m: any) => !existingIds.has(String(m._id))
                 );
 
                 return [...newMessages, ...prev];
             });
-            setCursor(bufferedBatch.nextCursor);
-            loadingMoreLockRef.current = false;
-            prefetchOlderMessages(channelId, bufferedBatch.nextCursor);
-            return;
-        }
 
-        setLoadingMore(true);
+            const nextCursorVal = batch.nextCursor ?? null;
+            const nextCursorIdVal = batch.nextCursorId ?? null;
+            applyCursor(nextCursorVal, nextCursorIdVal);
+
+            void prefetchOlderMessages(
+                channelId,
+                workspaceId,
+                nextCursorVal,
+                nextCursorIdVal
+            );
+        };
 
         try {
-            const res = await fetch(
-                `/api/message/list?channelId=${channel._id}&cursor=${cursor}&limit=${MESSAGE_BATCH_SIZE}`
+            const bufferedBatch = olderMessagesBufferRef.current.get(channelId);
+
+            if (
+                bufferedBatch?.cursor === currentCursor &&
+                (bufferedBatch.cursorId ?? null) === (currentCursorId ?? null)
+            ) {
+                applyPrependedBatch(bufferedBatch);
+                return;
+            }
+
+            setLoadingMore(true);
+
+            const batch = await prefetchOlderMessages(
+                channelId,
+                workspaceId,
+                currentCursor,
+                currentCursorId
             );
 
-            const data = await res.json();
-
-            if (res.ok) {
-                if (container) {
-                    prevScrollRef.current = {
-                        scrollHeight: container.scrollHeight,
-                        scrollTop: container.scrollTop,
-                    };
-                }
-                setMessages((prev) => {
-                    const existingIds = new Set(prev.map((m) => m._id));
-
-                    const newMessages = (data.messages ?? []).filter(
-                        (m: any) => !existingIds.has(m._id)
-                    );
-
-                    return [...newMessages, ...prev];
-                });
-                const nextCursor =
-                    data.nextCursor ?? null;
-                setCursor(nextCursor);
-                prefetchOlderMessages(channelId, nextCursor);
+            if (batch) {
+                applyPrependedBatch(batch);
             }
         } finally {
             setLoadingMore(false);
             loadingMoreLockRef.current = false;
         }
-    }, [channel._id, cursor, loadingMore, prefetchOlderMessages]);
+    }, [applyCursor, prefetchOlderMessages]);
 
     // 🔥 Maintain scroll position smoothly before browser repaints
     useLayoutEffect(() => {
@@ -556,15 +752,15 @@ export default function ChatArea({ channel }: { channel: any }) {
             setHoveredMention(null);
             setHoveringReactionDetails(false);
 
-            if (container.scrollTop < 180) {
-                loadMoreMessages();
+            if (container.scrollTop < SCROLL_PREFETCH_THRESHOLD_PX) {
+                void loadMoreMessages();
             }
 
             const isNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 300;
             setShowScrollBottom(!isNearBottom);
         };
 
-        container.addEventListener("scroll", handleScroll);
+        container.addEventListener("scroll", handleScroll, { passive: true });
 
         return () => {
             container.removeEventListener("scroll", handleScroll);
@@ -581,76 +777,60 @@ export default function ChatArea({ channel }: { channel: any }) {
         if (channel?.workspace) fetchMembers();
     }, [channel?.workspace]);
 
-    // 🔥 FILE UPLOAD
-    const handleFileUpload = async (e: any) => {
+    // 🔥 FILE UPLOAD (PARALLEL)
+    const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
         if (uploading) {
             showToast("Please wait for upload to finish", "error");
             return;
         }
-        const files = e.target.files;
-        if (!files.length) return;
+        const files = e.target.files ? Array.from(e.target.files) : [];
+        if (files.length === 0) return;
+
         setUploading(true);
-        const uploadedFiles: Attachment[] = [];
-        for (let file of files) {
+        try {
+            const results = await Promise.all(
+                files.map(async (file): Promise<Attachment | null> => {
+                    try {
+                        const formData = new FormData();
+                        formData.append("file", file);
 
-            const formData =
-                new FormData();
+                        const res = await fetch("/api/upload", {
+                            method: "POST",
+                            body: formData,
+                        });
 
-            formData.append(
-                "file",
-                file
+                        const data = await res.json();
+
+                        if (!res.ok) {
+                            showToast(data.error || `Upload failed for ${file.name}`, "error");
+                            return null;
+                        }
+
+                        return {
+                            key: data.key,
+                            url: data.url,
+                            type: data.type,
+                            name: data.name,
+                            size: data.size,
+                        };
+                    } catch {
+                        showToast(`Upload failed for ${file.name}`, "error");
+                        return null;
+                    }
+                })
             );
 
-            const res =
-                await fetch(
-                    "/api/upload",
-                    {
+            const uploadedFiles = results.filter(
+                (item): item is Attachment => item !== null
+            );
 
-                        method: "POST",
-
-                        body: formData,
-
-                    }
-                );
-
-            const data =
-                await res.json();
-
-            if (!res.ok) {
-
-                showToast(
-                    data.error ||
-                    "Upload failed",
-                    "error"
-                );
-
-                continue;
-
+            if (uploadedFiles.length > 0) {
+                setAttachments((prev) => [...prev, ...uploadedFiles]);
             }
-
-            uploadedFiles.push({
-
-                key:
-                    data.key,
-
-                url:
-                    data.url,
-
-                type:
-                    data.type,
-
-                name:
-                    data.name,
-
-                size:
-                    data.size,
-
-            });
-
+        } finally {
+            setUploading(false);
+            if (fileInputRef.current) fileInputRef.current.value = "";
         }
-        setAttachments((prev) => [...prev, ...uploadedFiles]);
-        setUploading(false);
-        if (fileInputRef.current) fileInputRef.current.value = "";
     };
 
     const removeAttachment = (index: number) => {
@@ -659,134 +839,88 @@ export default function ChatArea({ channel }: { channel: any }) {
 
     // 🔥 SOCKET LISTENERS
     useEffect(() => {
-        if (!channel?._id || !socketRef.current) return;
-        const socket = socketRef.current;
-        socket.emit("join_channel", channel._id);
+        if (!channel?._id) return;
 
-        socket.on(
-            "receive_message",
-            (msg: any) => {
+        const targetChannelId = String(channel._id);
 
-                const isCurrentChannel =
-                    String(msg.channel) ===
-                    String(channel._id);
+        const joinChannelRoom = () => {
+            socket.emit("join_channel", targetChannelId);
+        };
 
-                // 🔥 Different channel
-                if (!isCurrentChannel) {
+        joinChannelRoom();
 
-                    window.dispatchEvent(
-                        new CustomEvent(
-                            "channel-unread",
-                            {
-                                detail: {
-                                    channelId:
-                                        msg.channel,
-                                },
-                            }
-                        )
-                    );
+        const handleReceiveMessage = (msg: Record<string, unknown>) => {
+            const msgChannelId = String(msg.channel);
+            const isCurrentChannel = msgChannelId === targetChannelId;
 
-                    return;
-                }
-
-                // 🔥 Current channel
-                setMessages((prev) => {
-
-                    if (
-                        prev.some(
-                            (m) =>
-                                m._id === msg._id
-                        )
-                    ) {
-                        return prev;
-                    }
-
-                    return [
-                        ...prev,
-                        msg,
-                    ];
-
-                });
-
-                setSeenUsers(new Set());
-
-                markChannelRead(channel._id);
-
-            }
-        );
-
-        socket.on(
-            "user_typing",
-            ({
-                user,
-                channelId,
-            }: any) => {
-
-                if (
-                    String(channelId) !==
-                    String(channel._id)
-                ) {
-                    return;
-                }
-
-                if (user.id === userId)
-                    return;
-
-                setTypingUsers((prev) => {
-
-                    if (
-                        prev.find(
-                            (u) =>
-                                u.id === user.id
-                        )
-                    ) {
-                        return prev;
-                    }
-
-                    return [
-                        ...prev,
-                        user,
-                    ];
-
-                });
-
-            }
-        );
-
-        socket.on(
-            "user_stop_typing",
-            ({
-                user,
-                channelId,
-            }: any) => {
-
-                if (
-                    String(channelId) !==
-                    String(channel._id)
-                ) {
-                    return;
-                }
-
-                if (user.id === userId)
-                    return;
-
-                setTypingUsers((prev) =>
-                    prev.filter(
-                        (u) =>
-                            u.id !== user.id
-                    )
+            if (!isCurrentChannel) {
+                window.dispatchEvent(
+                    new CustomEvent("channel-unread", {
+                        detail: {
+                            channelId: msg.channel,
+                        },
+                    })
                 );
-
+                return;
             }
-        );
 
-        socket.on("message_seen", (payload: any) => {
-            const seenId = payload?.userId || payload?.user || payload;
+            setMessages((prev) => mergeServerMessage(prev, msg));
+            setSeenUsers(new Set());
+
+            const senderId = getMessageSenderId(msg);
+            const isOwnIncoming = Boolean(senderId && String(senderId) === String(userId));
+            if (!isOwnIncoming) {
+                scheduleMarkChannelRead(targetChannelId);
+            }
+        };
+
+        const handleUserTyping = ({
+            user,
+            channelId,
+        }: {
+            user: { id: string; username?: string };
+            channelId: string;
+        }) => {
+            if (String(channelId) !== targetChannelId) return;
+            if (user.id === userId) return;
+
+            setTypingUsers((prev) => {
+                if (prev.find((u) => u.id === user.id)) {
+                    return prev;
+                }
+                return [...prev, user];
+            });
+        };
+
+        const handleUserStopTyping = ({
+            user,
+            channelId,
+        }: {
+            user: { id: string };
+            channelId: string;
+        }) => {
+            if (String(channelId) !== targetChannelId) return;
+            if (user.id === userId) return;
+
+            setTypingUsers((prev) => prev.filter((u) => u.id !== user.id));
+        };
+
+        const handleMessageSeen = (payload: { userId?: string; user?: string } | string) => {
+            const seenId =
+                typeof payload === "string"
+                    ? payload
+                    : payload?.userId || payload?.user;
             if (!seenId || String(seenId) === String(userId)) return;
             setSeenUsers((prev) => new Set(prev).add(String(seenId)));
-        });
+        };
 
-        socket.on("message_reaction_update", ({ messageId, reactions }: any) => {
+        const handleReactionUpdate = ({
+            messageId,
+            reactions,
+        }: {
+            messageId: string;
+            reactions: unknown;
+        }) => {
             setMessages((prev) =>
                 prev.map((msg) =>
                     String(msg._id) !== String(messageId)
@@ -794,22 +928,32 @@ export default function ChatArea({ channel }: { channel: any }) {
                         : { ...msg, reactions }
                 )
             );
-        });
+        };
+
+        socket.on("connect", joinChannelRoom);
+        socket.on("receive_message", handleReceiveMessage);
+        socket.on("user_typing", handleUserTyping);
+        socket.on("user_stop_typing", handleUserStopTyping);
+        socket.on("message_seen", handleMessageSeen);
+        socket.on("message_reaction_update", handleReactionUpdate);
 
         return () => {
-
-            // 🔥 Cleanup listeners on unmount or channel change
-
-            socket.off("receive_message"); // message cleanup
-            socket.off("user_typing"); // typing cleanup
-            socket.off("user_stop_typing");  // stop typing cleanup
-            socket.off("message_seen"); // seen cleanup
-            socket.off("message_reaction_update"); // reaction cleanup 
+            socket.emit("leave_channel", targetChannelId);
+            socket.off("connect", joinChannelRoom);
+            socket.off("receive_message", handleReceiveMessage);
+            socket.off("user_typing", handleUserTyping);
+            socket.off("user_stop_typing", handleUserStopTyping);
+            socket.off("message_seen", handleMessageSeen);
+            socket.off("message_reaction_update", handleReactionUpdate);
         };
-    }, [channel._id, userId, markChannelRead]);
+    }, [channel._id, userId, getMessageSenderId, scheduleMarkChannelRead]);
 
-    // 📌 Auto scroll to bottom (only if already near bottom)
+    // 📌 Auto scroll to bottom (only if already near bottom and not prepending older pages)
     useEffect(() => {
+        if (skipAutoScrollRef.current) {
+            skipAutoScrollRef.current = false;
+            return;
+        }
         const container = messagesContainerRef.current;
         if (!container) return;
         const isNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 100;
@@ -819,11 +963,11 @@ export default function ChatArea({ channel }: { channel: any }) {
     }, [messages]);
 
     // 🔥 Open task modal
-    const openTaskModal = (msg: any) => {
+    const openTaskModal = useCallback((msg: any) => {
         if (!msg) return;
         setSelectedMessage({ ...msg, priority: "medium" });
         setShowTaskModal(true);
-    };
+    }, []);
 
     // 🔥 Create task from message
     const handleCreateTask = async () => {
@@ -851,13 +995,13 @@ export default function ChatArea({ channel }: { channel: any }) {
 
     // 🔥 Handle reactions
 
-    const handleReaction = async (
+    const handleReaction = useCallback(async (
         messageId: string,
         emoji: string
     ) => {
 
         try {
-            const msg = messages.find((m) => String(m._id) === String(messageId));
+            const msg = messagesRef.current.find((m) => String(m._id) === String(messageId));
 
             if (msg?.reactions) {
                 // Find if the user has already reacted with a different emoji
@@ -909,28 +1053,189 @@ export default function ChatArea({ channel }: { channel: any }) {
 
         }
 
+    }, [userId]);
+
+    const dispatchMessageSend = useCallback(
+        async ({
+            outgoingContent,
+            outgoingAttachments,
+            targetChannelId,
+            targetWorkspaceId,
+            clientTempId,
+        }: {
+            outgoingContent: string;
+            outgoingAttachments: Attachment[];
+            targetChannelId: string;
+            targetWorkspaceId: string;
+            clientTempId: string;
+        }) => {
+            const updateTargetMessages = (
+                updater: (list: Record<string, unknown>[]) => Record<string, unknown>[]
+            ) => {
+                if (activeChannelIdRef.current === targetChannelId) {
+                    setMessages(updater);
+                }
+
+                const cached = channelMessageCacheRef.current.get(targetChannelId);
+                if (cached) {
+                    channelMessageCacheRef.current.set(targetChannelId, {
+                        ...cached,
+                        messages: updater(cached.messages),
+                        cachedAt: Date.now(),
+                    });
+                }
+            };
+
+            try {
+                const res = await fetch("/api/message/send", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        content: outgoingContent,
+                        channelId: targetChannelId,
+                        workspaceId: targetWorkspaceId,
+                        attachments: outgoingAttachments,
+                        clientTempId,
+                    }),
+                });
+                const data = await res.json();
+
+                if (res.ok && data?.data) {
+                    updateTargetMessages((prev) =>
+                        mergeServerMessage(prev, data.data as Record<string, unknown>, clientTempId)
+                    );
+                } else {
+                    const errMsg = data?.error || "Failed to send message";
+                    updateTargetMessages((prev) =>
+                        prev.map((m) =>
+                            m.clientTempId === clientTempId || String(m._id) === clientTempId
+                                ? { ...m, optimisticStatus: "failed", errorMessage: errMsg }
+                                : m
+                        )
+                    );
+                    showToast(errMsg, "error");
+                }
+            } catch {
+                const errMsg = "Network error while sending message";
+                updateTargetMessages((prev) =>
+                    prev.map((m) =>
+                        m.clientTempId === clientTempId || String(m._id) === clientTempId
+                            ? { ...m, optimisticStatus: "failed", errorMessage: errMsg }
+                            : m
+                    )
+                );
+                showToast(errMsg, "error");
+            }
+        },
+        []
+    );
+
+    // ✉️ Send message (optimistic + instant composer reset)
+    const handleSend = async () => {
+        if (isSystemChannel || uploading) return;
+        const trimmedContent = content.trim();
+        if (!trimmedContent && attachments.length === 0) return;
+
+        const targetChannelId = String(channel._id);
+        const targetWorkspaceId = String(channel.workspace);
+        const outgoingAttachments = [...attachments];
+        const clientTempId =
+            typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+                ? `temp-${crypto.randomUUID()}`
+                : `temp-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+        const sessionUser = session?.user as
+            | {
+                  username?: string | null;
+                  email?: string | null;
+                  avatar?: string | null;
+                  image?: string | null;
+              }
+            | undefined;
+
+        const optimisticMsg = {
+            _id: clientTempId,
+            clientTempId,
+            content: trimmedContent,
+            attachments: outgoingAttachments,
+            reactions: [],
+            channel: targetChannelId,
+            sender: {
+                _id: userId,
+                username: username || sessionUser?.username || "You",
+                email: sessionUser?.email || "",
+                avatar: sessionUser?.avatar || sessionUser?.image || "",
+            },
+            type: "user",
+            createdAt: new Date().toISOString(),
+            optimisticStatus: "sending",
+        };
+
+        if (typingTimeout.current) {
+            clearTimeout(typingTimeout.current);
+            typingTimeout.current = null;
+        }
+        lastTypingEmitRef.current = 0;
+        if (userId && username) {
+            socket.emit("typing_stop", {
+                channelId: targetChannelId,
+                user: { id: userId, username },
+            });
+        }
+
+        setMessages((prev) => [...prev, optimisticMsg]);
+        setSeenUsers(new Set());
+        setContent("");
+        setAttachments([]);
+        setShowMentions(false);
+        if (fileInputRef.current) fileInputRef.current.value = "";
+
+        requestAnimationFrame(() => {
+            bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+        });
+
+        void dispatchMessageSend({
+            outgoingContent: trimmedContent,
+            outgoingAttachments,
+            targetChannelId,
+            targetWorkspaceId,
+            clientTempId,
+        });
     };
 
-    // ✉️ Send message
-    const handleSend = async () => {
-        if (isSystemChannel) return;
-        if (!content.trim() && attachments.length === 0) return;
-        setLoading(true);
-        const res = await fetch("/api/message/send", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ content, channelId: channel._id, attachments }),
+    const handleRetrySend = useCallback((failedMsg: Record<string, unknown>) => {
+        const clientTempId = String(failedMsg.clientTempId || failedMsg._id || "");
+        if (!clientTempId) return;
+
+        const targetChannelId = String(failedMsg.channel || channel._id);
+        const targetWorkspaceId = String(channel.workspace);
+        const outgoingContent = String(failedMsg.content || "");
+        const outgoingAttachments = Array.isArray(failedMsg.attachments)
+            ? (failedMsg.attachments as Attachment[])
+            : [];
+
+        setMessages((prev) =>
+            prev.map((m) =>
+                m.clientTempId === clientTempId || String(m._id) === clientTempId
+                    ? { ...m, optimisticStatus: "sending", errorMessage: undefined }
+                    : m
+            )
+        );
+
+        void dispatchMessageSend({
+            outgoingContent,
+            outgoingAttachments,
+            targetChannelId,
+            targetWorkspaceId,
+            clientTempId,
         });
-        const data = await res.json();
-        if (res.ok) {
-            setContent("");
-            setAttachments([]);
-            if (fileInputRef.current) fileInputRef.current.value = "";
-        } else {
-            showToast(data.error || "Failed to send message", "error");
-        }
-        setLoading(false);
-    };
+    }, [channel._id, channel.workspace, dispatchMessageSend]);
+
+    const handleDismissFailed = useCallback((clientTempId: string) => {
+        setMessages((prev) =>
+            prev.filter((m) => m.clientTempId !== clientTempId && String(m._id) !== clientTempId)
+        );
+    }, []);
 
     const handleTyping = (
         e: React.ChangeEvent<
@@ -1027,16 +1332,20 @@ export default function ChatArea({ channel }: { channel: any }) {
         if (!userId || !username)
             return;
 
-        socketRef.current.emit(
-            "typing_start",
-            {
-                channelId: channel._id,
-                user: {
-                    id: userId,
-                    username,
-                },
-            }
-        );
+        const now = Date.now();
+        if (now - lastTypingEmitRef.current >= TYPING_EMIT_THROTTLE_MS) {
+            lastTypingEmitRef.current = now;
+            socket.emit(
+                "typing_start",
+                {
+                    channelId: channel._id,
+                    user: {
+                        id: userId,
+                        username,
+                    },
+                }
+            );
+        }
 
         if (typingTimeout.current)
             clearTimeout(
@@ -1046,7 +1355,8 @@ export default function ChatArea({ channel }: { channel: any }) {
         typingTimeout.current =
             setTimeout(() => {
 
-                socketRef.current.emit(
+                lastTypingEmitRef.current = 0;
+                socket.emit(
                     "typing_stop",
                     {
                         channelId: channel._id,
@@ -1116,7 +1426,7 @@ export default function ChatArea({ channel }: { channel: any }) {
             }
 
             // 🔥 Stop pagination (optional but recommended)
-            setCursor(null);
+            applyCursor(null, null);
 
             // 🔥 Mark channel as read when deep linking
             markChannelRead(channel._id);
@@ -1148,21 +1458,6 @@ export default function ChatArea({ channel }: { channel: any }) {
         return usernames;
     }, [members, userId]);
 
-    const formatFileSize = (bytes?: number) => {
-        if (!bytes) return "";
-        if (bytes < 1024) return `${bytes} B`;
-        if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-        return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-    };
-
-    const getMentionedMember = (mentionedUsername: string) => {
-        return members.find(
-            (member) =>
-                member.user?.username?.toLowerCase() ===
-                mentionedUsername.toLowerCase()
-        );
-    };
-
     const formatJoinedDate = (date?: string) => {
         if (!date) return "";
 
@@ -1172,7 +1467,7 @@ export default function ChatArea({ channel }: { channel: any }) {
         });
     };
 
-    const openMentionProfile = (
+    const openMentionProfile = useCallback((
         member: any,
         element: HTMLElement
     ) => {
@@ -1210,9 +1505,9 @@ export default function ChatArea({ channel }: { channel: any }) {
             ),
             placement: hasSpaceAbove ? "top" : "bottom",
         });
-    };
+    }, []);
 
-    const closeMentionProfile = () => {
+    const closeMentionProfile = useCallback(() => {
         if (mentionHoverTimeout.current) {
             clearTimeout(mentionHoverTimeout.current);
         }
@@ -1220,7 +1515,7 @@ export default function ChatArea({ channel }: { channel: any }) {
         mentionHoverTimeout.current = setTimeout(() => {
             setHoveredMention(null);
         }, 120);
-    };
+    }, []);
 
     const keepMentionProfileOpen = () => {
         if (mentionHoverTimeout.current) {
@@ -1228,10 +1523,10 @@ export default function ChatArea({ channel }: { channel: any }) {
         }
     };
 
-    const renderMessageContent = (content: string) => {
-        if (!content) return null;
+    const renderMessageContent = useCallback((msgText: string) => {
+        if (!msgText) return null;
 
-        const parts = content.split(/(@[a-zA-Z0-9_]+)/g);
+        const parts = msgText.split(/(@[a-zA-Z0-9_]+)/g);
 
         return parts.map((part, index) => {
             if (part.startsWith('@')) {
@@ -1264,9 +1559,11 @@ export default function ChatArea({ channel }: { channel: any }) {
                 }
 
                 const mentionedUsername = part.substring(1);
-                const mentionedMember = getMentionedMember(mentionedUsername);
-                const mentionedUser = mentionedMember?.user;
-                const displayName = mentionedUser?.displayName || mentionedUser?.username;
+                const mentionedMember = members.find(
+                    (member) =>
+                        member.user?.username?.toLowerCase() ===
+                        mentionedUsername.toLowerCase()
+                );
                 const isCurrentUserMention =
                     mentionedUsername.toLowerCase() === username?.toLowerCase();
 
@@ -1317,7 +1614,267 @@ export default function ChatArea({ channel }: { channel: any }) {
             }
             return <Fragment key={index}>{part}</Fragment>;
         });
-    };
+    }, [members, username, openMentionProfile, closeMentionProfile]);
+
+    const renderedMessagesFeed = useMemo(() => {
+        return messages.map((msg, index) => {
+            const isOwnMessage = msg.sender?._id === userId || msg.sender === userId;
+            const showSeen = index === messages.length - 1 && seenUsers.size > 0 && isOwnMessage;
+            const showUnreadBanner = firstUnreadId === msg._id;
+            const hasReactions = msg.reactions?.length > 0;
+
+            if (msg.type === "system" || msg.type === "task_activity") {
+                return (
+                    <div key={msg._id} className="flex items-center gap-3 my-2">
+                        <div className="flex-1 h-px bg-gradient-to-r from-transparent via-gray-700 to-transparent" />
+                        <div className="text-xs font-medium text-gray-500 uppercase tracking-wider bg-gray-900/50 px-3 py-1 rounded-full border border-gray-800">
+                            {msg.content}
+                        </div>
+                        <div className="flex-1 h-px bg-gradient-to-r from-transparent via-gray-700 to-transparent" />
+                    </div>
+                );
+            }
+
+            return (
+                <Fragment key={msg.clientTempId || msg._id}>
+                    {showUnreadBanner && (
+                        <div className="flex items-center gap-3 my-2">
+                            <div className="flex-1 h-px bg-gradient-to-r from-transparent via-red-500/70 to-transparent" />
+                            <div className="text-xs font-medium text-red-400 uppercase tracking-wider bg-red-900/50 px-3 py-1 rounded-full border border-red-800">
+                                New Messages
+                            </div>
+                            <div className="flex-1 h-px bg-gradient-to-r from-transparent via-red-500/70 to-transparent" />
+                        </div>
+                    )}
+                    <div
+                        id={`msg-${msg._id}`}
+                        className={`flex relative w-full gap-2.5 ${isOwnMessage ? "justify-end" : "justify-start"
+                            }`}
+                    >
+                        {!isOwnMessage && (
+                            <div className="flex-shrink-0 mt-0.5">
+                                {msg.sender?.avatar ? (
+                                    <img src={msg.sender.avatar} alt="avatar" className="w-8 h-8 rounded-full object-cover shadow-sm border border-gray-700/50" />
+                                ) : (
+                                    <div className="w-8 h-8 rounded-full bg-gray-800 text-gray-400 flex items-center justify-center text-[11px] font-bold border border-gray-700">
+                                        {msg.sender?.username?.[0]?.toUpperCase() || "?"}
+                                    </div>
+                                )}
+                            </div>
+                        )}
+
+                        <div
+                            className={`group relative w-fit max-w-[85%] md:max-w-[75%] transition-all duration-300 ${hasReactions ? "mb-4" : ""} ${activeHighlight === msg._id
+                                ? "ring-2 ring-yellow-500/50 shadow-lg shadow-yellow-500/10 scale-[1.02]"
+                                : ""
+                                }`}
+                        >
+                            <div
+                                data-message-bubble
+                                className={`rounded-2xl px-4 py-2.5 ${isOwnMessage
+                                    ? "bg-indigo-600/20 border border-indigo-500/30 text-gray-200"
+                                    : "bg-gray-800/80 border border-gray-700 text-gray-200"
+                                    }`}
+                            >
+                                {!isOwnMessage && (
+                                    <p className="text-xs font-medium text-indigo-400 mb-1">
+                                        {msg.sender?.username ?? "Unknown"}
+                                    </p>
+                                )}
+                                <p className="text-sm whitespace-pre-wrap break-words">{renderMessageContent(msg.content)}</p>
+
+                                {msg.attachments?.length > 0 && (
+                                    <div className="mt-3 space-y-2">
+                                        {msg.attachments.map((att: any, i: number) => {
+                                            if (att.type?.startsWith("image")) {
+                                                return (
+                                                    <img
+                                                        key={i}
+                                                        src={att.url}
+                                                        alt="attachment"
+                                                        onClick={() => setLightboxImage(att.url)}
+                                                        className="max-w-[240px] sm:max-w-[320px] max-h-[240px] sm:max-h-[320px] object-contain rounded-lg border border-gray-700 cursor-pointer hover:opacity-90 transition-opacity shadow-sm"
+                                                    />
+                                                );
+                                            }
+                                            if (att.type?.startsWith("video")) {
+                                                return (
+                                                    <video key={i} controls className="max-w-[240px] sm:max-w-[320px] max-h-[240px] sm:max-h-[320px] rounded-lg border border-gray-700">
+                                                        <source src={att.url} />
+                                                    </video>
+                                                );
+                                            }
+                                            return (
+                                                <a
+                                                    key={i}
+                                                    href={att.url}
+                                                    target="_blank"
+                                                    rel="noopener noreferrer"
+                                                    className="flex items-center gap-2 p-2 bg-gray-900/50 rounded-lg border border-gray-700 text-indigo-400 hover:text-indigo-300 transition-colors"
+                                                >
+                                                    <File size={14} />
+                                                    <span className="text-sm truncate">{att.name}</span>
+                                                </a>
+                                            );
+                                        })}
+                                    </div>
+                                )}
+                            </div>
+
+                            {hasReactions && (
+                                <div
+                                    onMouseEnter={() => setHoveringReactionDetails(true)}
+                                    onMouseLeave={() => setHoveringReactionDetails(false)}
+                                    className="absolute -bottom-4 left-3 z-20 flex items-center rounded-full border border-gray-800/90 bg-gray-900 px-1.5 py-0.5 shadow-[0_2px_6px_rgba(0,0,0,0.35)]"
+                                >
+                                    {msg.reactions.map((reaction: any, rIndex: number) => {
+                                        const reacted =
+                                            reaction.users?.some(
+                                                (id: any) =>
+                                                    String(typeof id === "object" ? id._id || id.id : id) === String(userId)
+                                            );
+
+                                        return (
+                                            <div key={rIndex} className="relative group/reaction">
+                                                <button
+                                                    onClick={() =>
+                                                        handleReaction(
+                                                            msg._id,
+                                                            reaction.emoji
+                                                        )
+                                                    }
+                                                    className={`flex h-5 min-w-5 items-center justify-center gap-1 rounded-full px-0.5 text-[12px] transition-colors ${reacted
+                                                        ? "text-white"
+                                                        : "text-gray-100"
+                                                        }`}
+                                                >
+                                                    <span className="leading-none">{reaction.emoji}</span>
+                                                    {reaction.users?.length > 1 && (
+                                                        <span className="pl-0.5 pr-0.5 text-[10px] font-semibold leading-none text-gray-300">
+                                                            {reaction.users.length}
+                                                        </span>
+                                                    )}
+                                                </button>
+
+                                                <div className="absolute left-1/2 top-full z-[100] mt-1.5 flex -translate-x-1/2 flex-col gap-1 rounded-md border border-gray-700/50 bg-gray-800/95 px-3 py-2 text-[11px] text-gray-200 opacity-0 shadow-xl backdrop-blur-sm transition-all duration-200 pointer-events-none group-hover/reaction:opacity-100 whitespace-nowrap">
+                                                    {getReactionUsernames(reaction.users).map((uname: string, idx: number) => (
+                                                        <div key={idx} className="flex items-center justify-between gap-3">
+                                                            <span className="font-medium text-gray-300">{uname}</span>
+                                                            <span>{reaction.emoji}</span>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            )}
+
+                            {msg.optimisticStatus === "sending" && (
+                                <div className="flex items-center justify-end gap-1 mt-1 text-[11px] text-gray-500">
+                                    <Clock size={10} />
+                                    <span>Sending...</span>
+                                </div>
+                            )}
+
+                            {msg.optimisticStatus === "failed" && (
+                                <div className="flex items-center justify-end gap-2 mt-1 text-[11px] text-rose-400">
+                                    <span className="inline-flex items-center gap-1">
+                                        <AlertCircle size={11} />
+                                        Failed to send
+                                    </span>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleRetrySend(msg)}
+                                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 transition-colors"
+                                    >
+                                        <RotateCcw size={10} />
+                                        Retry
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleDismissFailed(String(msg.clientTempId || msg._id))}
+                                        className="text-gray-400 hover:text-gray-200 transition-colors"
+                                    >
+                                        Dismiss
+                                    </button>
+                                </div>
+                            )}
+
+                            {showSeen && !msg.optimisticStatus && (
+                                <div className="flex items-center justify-end gap-1 mt-1 text-xs text-gray-500">
+                                    <CheckCheck size={12} className="text-green-500" />
+                                    <span>Seen by {seenUsers.size}</span>
+                                </div>
+                            )}
+
+                            {!msg.optimisticStatus && (
+                                <div
+                                    className={`absolute -top-4 ${isOwnMessage ? "right-2" : "left-2"} transition-all duration-200 flex items-center z-10 ${hoveredMention || hoveringReactionDetails
+                                        ? "opacity-0 pointer-events-none translate-y-2"
+                                        : "opacity-0 group-hover:opacity-100 translate-y-2 group-hover:translate-y-0"
+                                        }`}
+                                >
+                                    <div className="flex items-center bg-gray-800 border border-gray-700 rounded-lg shadow-xl overflow-hidden">
+                                        <div className="flex items-center px-1">
+                                            {["👍", "❤️", "🔥", "😂"].map((emoji) => (
+                                                <button
+                                                    key={emoji}
+                                                    onClick={() => handleReaction(msg._id, emoji)}
+                                                    className="w-7 h-7 rounded hover:bg-gray-700 flex items-center justify-center text-sm transition-colors"
+                                                >
+                                                    {emoji}
+                                                </button>
+                                            ))}
+                                        </div>
+
+                                        <div className="w-px h-4 bg-gray-700 mx-1" />
+
+                                        <button
+                                            onClick={() => openTaskModal(msg)}
+                                            className="text-gray-300 hover:text-white hover:bg-gray-700 px-3 h-8 text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                                            title="Convert to Task"
+                                        >
+                                            <Flag size={12} />
+                                            Task
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+
+                        {isOwnMessage && (
+                            <div className="flex-shrink-0 mt-0.5">
+                                {msg.sender?.avatar || (session?.user as any)?.image || (session?.user as any)?.avatar ? (
+                                    <img src={msg.sender?.avatar || (session?.user as any)?.image || (session?.user as any)?.avatar} alt="avatar" className="w-8 h-8 rounded-full object-cover shadow-sm border border-indigo-500/30" />
+                                ) : (
+                                    <div className="w-8 h-8 rounded-full bg-indigo-600/20 text-indigo-300 flex items-center justify-center text-[11px] font-bold border border-indigo-500/30">
+                                        {username?.[0]?.toUpperCase() || "?"}
+                                    </div>
+                                )}
+                            </div>
+                        )}
+                    </div>
+                </Fragment>
+            );
+        });
+    }, [
+        messages,
+        userId,
+        username,
+        seenUsers,
+        firstUnreadId,
+        activeHighlight,
+        hoveredMention,
+        hoveringReactionDetails,
+        session,
+        renderMessageContent,
+        handleReaction,
+        getReactionUsernames,
+        handleRetrySend,
+        handleDismissFailed,
+        openTaskModal,
+    ]);
 
     const renderHoveredMentionProfile = () => {
         if (!hoveredMention) return null;
@@ -1450,7 +2007,7 @@ export default function ChatArea({ channel }: { channel: any }) {
                     <h2 className="font-semibold text-gray-200 tracking-tight">{channel.name}</h2>
                     <div className="ml-auto">
                         <WorkspacePresence
-                            socket={socketRef.current}
+                            socket={socket}
                             workspaceId={channel.workspace}
                             members={members}
                             currentUserId={userId}
@@ -1461,6 +2018,17 @@ export default function ChatArea({ channel }: { channel: any }) {
 
             {/* Messages Area */}
             <div className="flex-1 relative min-h-0">
+                {loadingMore && !loadingChannelMessages && (
+                    <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-20">
+                        <div className="flex items-center gap-2 rounded-full border border-indigo-500/20 bg-gray-950/90 px-3 py-1.5 backdrop-blur-md shadow-lg">
+                            <Loader2 className="w-3.5 h-3.5 text-indigo-300 animate-spin" />
+                            <span className="text-[11px] font-semibold uppercase tracking-[0.16em] text-indigo-200/80">
+                                Loading older messages
+                            </span>
+                        </div>
+                    </div>
+                )}
+
                 <div
                     ref={messagesContainerRef}
                     className="h-full overflow-y-auto overflow-x-hidden px-5 py-4 space-y-4 scrollbar-thin scrollbar-thumb-gray-700 scrollbar-track-transparent"
@@ -1470,237 +2038,7 @@ export default function ChatArea({ channel }: { channel: any }) {
                         <ChatMessagesSkeleton />
                     ) : (
                         <>
-                            {/* Loading more indicator */}
-
-                            {loadingMore && (
-                                <div className="flex justify-center mb-2">
-                                    <div className="flex items-center gap-2 rounded-full border border-indigo-500/15 bg-indigo-500/10 px-3 py-1.5">
-                                        <Loader2 className="w-3.5 h-3.5 text-indigo-300 animate-spin" />
-                                        <span className="text-[11px] font-semibold uppercase tracking-[0.16em] text-indigo-200/75">
-                                            Loading older messages
-                                        </span>
-                                    </div>
-                                </div>
-                            )}
-
-                            {messages.map((msg, index) => {
-                        const isOwnMessage = msg.sender?._id === userId || msg.sender === userId;
-                        const showSeen = index === messages.length - 1 && seenUsers.size > 0 && isOwnMessage;
-                        const showUnreadBanner = firstUnreadId === msg._id;
-                        const hasReactions = msg.reactions?.length > 0;
-
-                        // System message
-                        if (msg.type === "system" || msg.type === "task_activity") {
-                            return (
-                                <div key={msg._id} className="flex items-center gap-3 my-2">
-                                    <div className="flex-1 h-px bg-gradient-to-r from-transparent via-gray-700 to-transparent" />
-                                    <div className="text-xs font-medium text-gray-500 uppercase tracking-wider bg-gray-900/50 px-3 py-1 rounded-full border border-gray-800">
-                                        {msg.content}
-                                    </div>
-                                    <div className="flex-1 h-px bg-gradient-to-r from-transparent via-gray-700 to-transparent" />
-                                </div>
-                            );
-                        }
-
-                        return (
-                            <Fragment key={msg._id}>
-                                {showUnreadBanner && (
-                                    <div className="flex items-center gap-3 my-2">
-                                        <div className="flex-1 h-px bg-gradient-to-r from-transparent via-red-500/70 to-transparent" />
-                                        <div className="text-xs font-medium text-red-400 uppercase tracking-wider bg-red-900/50 px-3 py-1 rounded-full border border-red-800">
-                                            New Messages
-                                        </div>
-                                        <div className="flex-1 h-px bg-gradient-to-r from-transparent via-red-500/70 to-transparent" />
-                                    </div>
-                                )}
-                                <div
-                                    id={`msg-${msg._id}`}
-                                    className={`flex relative w-full gap-2.5 ${isOwnMessage ? "justify-end" : "justify-start"
-                                        }`}
-                                >
-                                    {/* Avatar for others */}
-                                    {!isOwnMessage && (
-                                        <div className="flex-shrink-0 mt-0.5">
-                                            {msg.sender?.avatar ? (
-                                                <img src={msg.sender.avatar} alt="avatar" className="w-8 h-8 rounded-full object-cover shadow-sm border border-gray-700/50" />
-                                            ) : (
-                                                <div className="w-8 h-8 rounded-full bg-gray-800 text-gray-400 flex items-center justify-center text-[11px] font-bold border border-gray-700">
-                                                    {msg.sender?.username?.[0]?.toUpperCase() || "?"}
-                                                </div>
-                                            )}
-                                        </div>
-                                    )}
-
-                                    <div
-                                        className={`group relative w-fit max-w-[85%] md:max-w-[75%] transition-all duration-300 ${hasReactions ? "mb-4" : ""} ${activeHighlight === msg._id
-                                            ? "ring-2 ring-yellow-500/50 shadow-lg shadow-yellow-500/10 scale-[1.02]"
-                                            : ""
-                                            }`}
-                                    >
-                                        {/* Message bubble */}
-                                        <div
-                                            data-message-bubble
-                                            className={`rounded-2xl px-4 py-2.5 ${isOwnMessage
-                                                ? "bg-indigo-600/20 border border-indigo-500/30 text-gray-200"
-                                                : "bg-gray-800/80 border border-gray-700 text-gray-200"
-                                                }`}
-                                        >
-                                            {!isOwnMessage && (
-                                                <p className="text-xs font-medium text-indigo-400 mb-1">
-                                                    {msg.sender?.username ?? "Unknown"}
-                                                </p>
-                                            )}
-                                            <p className="text-sm whitespace-pre-wrap break-words">{renderMessageContent(msg.content)}</p>
-
-                                            {/* Attachments */}
-                                            {msg.attachments?.length > 0 && (
-                                                <div className="mt-3 space-y-2">
-                                                    {msg.attachments.map((att: any, i: number) => {
-                                                        if (att.type?.startsWith("image")) {
-                                                            return (
-                                                                <img
-                                                                    key={i}
-                                                                    src={att.url}
-                                                                    alt="attachment"
-                                                                    onClick={() => setLightboxImage(att.url)}
-                                                                    className="max-w-[240px] sm:max-w-[320px] max-h-[240px] sm:max-h-[320px] object-contain rounded-lg border border-gray-700 cursor-pointer hover:opacity-90 transition-opacity shadow-sm"
-                                                                />
-                                                            );
-                                                        }
-                                                        if (att.type?.startsWith("video")) {
-                                                            return (
-                                                                <video key={i} controls className="max-w-[240px] sm:max-w-[320px] max-h-[240px] sm:max-h-[320px] rounded-lg border border-gray-700">
-                                                                    <source src={att.url} />
-                                                                </video>
-                                                            );
-                                                        }
-                                                        return (
-                                                            <a
-                                                                key={i}
-                                                                href={att.url}
-                                                                target="_blank"
-                                                                rel="noopener noreferrer"
-                                                                className="flex items-center gap-2 p-2 bg-gray-900/50 rounded-lg border border-gray-700 text-indigo-400 hover:text-indigo-300 transition-colors"
-                                                            >
-                                                                <File size={14} />
-                                                                <span className="text-sm truncate">{att.name}</span>
-                                                            </a>
-                                                        );
-                                                    })}
-                                                </div>
-                                            )}
-                                        </div>
-
-                                        {/* Reactions */}
-                                        {hasReactions && (
-                                            <div
-                                                onMouseEnter={() => setHoveringReactionDetails(true)}
-                                                onMouseLeave={() => setHoveringReactionDetails(false)}
-                                                className="absolute -bottom-4 left-3 z-20 flex items-center rounded-full border border-gray-800/90 bg-gray-900 px-1.5 py-0.5 shadow-[0_2px_6px_rgba(0,0,0,0.35)]"
-                                            >
-                                                {msg.reactions.map((reaction: any, index: number) => {
-                                                    const reacted =
-                                                        reaction.users?.some(
-                                                            (id: any) =>
-                                                                String(typeof id === "object" ? id._id || id.id : id) === String(userId)
-                                                        );
-
-                                                    return (
-                                                        <div key={index} className="relative group/reaction">
-                                                            <button
-                                                                onClick={() =>
-                                                                    handleReaction(
-                                                                        msg._id,
-                                                                        reaction.emoji
-                                                                    )
-                                                                }
-                                                                className={`flex h-5 min-w-5 items-center justify-center gap-1 rounded-full px-0.5 text-[12px] transition-colors ${reacted
-                                                                    ? "text-white"
-                                                                    : "text-gray-100"
-                                                                    }`}
-                                                            >
-                                                                <span className="leading-none">{reaction.emoji}</span>
-                                                                {reaction.users?.length > 1 && (
-                                                                    <span className="pl-0.5 pr-0.5 text-[10px] font-semibold leading-none text-gray-300">
-                                                                        {reaction.users.length}
-                                                                    </span>
-                                                                )}
-                                                            </button>
-
-                                                            <div className="absolute left-1/2 top-full z-[100] mt-1.5 flex -translate-x-1/2 flex-col gap-1 rounded-md border border-gray-700/50 bg-gray-800/95 px-3 py-2 text-[11px] text-gray-200 opacity-0 shadow-xl backdrop-blur-sm transition-all duration-200 pointer-events-none group-hover/reaction:opacity-100 whitespace-nowrap">
-                                                                {getReactionUsernames(reaction.users).map((uname: string, idx: number) => (
-                                                                    <div key={idx} className="flex items-center justify-between gap-3">
-                                                                        <span className="font-medium text-gray-300">{uname}</span>
-                                                                        <span>{reaction.emoji}</span>
-                                                                    </div>
-                                                                ))}
-                                                            </div>
-                                                        </div>
-                                                    );
-                                                })}
-                                            </div>
-                                        )}
-
-                                        {/* Seen indicator */}
-                                        {showSeen && (
-                                            <div className="flex items-center justify-end gap-1 mt-1 text-xs text-gray-500">
-                                                <CheckCheck size={12} className="text-green-500" />
-                                                <span>Seen by {seenUsers.size}</span>
-                                            </div>
-                                        )}
-
-                                        {/* Hover Actions Toolbar */}
-                                        <div
-                                            className={`absolute -top-4 ${isOwnMessage ? "right-2" : "left-2"} transition-all duration-200 flex items-center z-10 ${hoveredMention || hoveringReactionDetails
-                                                ? "opacity-0 pointer-events-none translate-y-2"
-                                                : "opacity-0 group-hover:opacity-100 translate-y-2 group-hover:translate-y-0"
-                                                }`}
-                                        >
-                                            <div className="flex items-center bg-gray-800 border border-gray-700 rounded-lg shadow-xl overflow-hidden">
-                                                {/* Quick reactions */}
-                                                <div className="flex items-center px-1">
-                                                    {["👍", "❤️", "🔥", "😂"].map((emoji) => (
-                                                        <button
-                                                            key={emoji}
-                                                            onClick={() => handleReaction(msg._id, emoji)}
-                                                            className="w-7 h-7 rounded hover:bg-gray-700 flex items-center justify-center text-sm transition-colors"
-                                                        >
-                                                            {emoji}
-                                                        </button>
-                                                    ))}
-                                                </div>
-
-                                                <div className="w-px h-4 bg-gray-700 mx-1" />
-
-                                                {/* Convert to Task button */}
-                                                <button
-                                                    onClick={() => openTaskModal(msg)}
-                                                    className="text-gray-300 hover:text-white hover:bg-gray-700 px-3 h-8 text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                                                    title="Convert to Task"
-                                                >
-                                                    <Flag size={12} />
-                                                    Task
-                                                </button>
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    {/* Avatar for current user */}
-                                    {isOwnMessage && (
-                                        <div className="flex-shrink-0 mt-0.5">
-                                            {msg.sender?.avatar || (session?.user as any)?.image || (session?.user as any)?.avatar ? (
-                                                <img src={msg.sender?.avatar || (session?.user as any)?.image || (session?.user as any)?.avatar} alt="avatar" className="w-8 h-8 rounded-full object-cover shadow-sm border border-indigo-500/30" />
-                                            ) : (
-                                                <div className="w-8 h-8 rounded-full bg-indigo-600/20 text-indigo-300 flex items-center justify-center text-[11px] font-bold border border-indigo-500/30">
-                                                    {username?.[0]?.toUpperCase() || "?"}
-                                                </div>
-                                            )}
-                                        </div>
-                                    )}
-                                </div>
-                            </Fragment>
-                        );
-                            })}
+                            {renderedMessagesFeed}
                             <div ref={bottomRef} />
                         </>
                     )}
@@ -2016,7 +2354,7 @@ export default function ChatArea({ channel }: { channel: any }) {
                         className="hidden"
                     />
                     <button
-                        disabled={loading || uploading}
+                        disabled={uploading}
                         onClick={handleSend}
                         className="flex-shrink-0 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 
       disabled:cursor-not-allowed text-white rounded-xl px-5 py-3 transition-colors
@@ -2027,8 +2365,6 @@ export default function ChatArea({ channel }: { channel: any }) {
                                 <Loader2 size={16} className="animate-spin" />
                                 Uploading
                             </>
-                        ) : loading ? (
-                            <Loader2 size={16} className="animate-spin" />
                         ) : (
                             <>
                                 <Send size={16} />

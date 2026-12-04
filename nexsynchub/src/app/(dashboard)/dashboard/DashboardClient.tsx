@@ -4,18 +4,16 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import type {
-  DashboardActivityItem,
   DashboardPayload,
   DashboardWorkspaceItem,
 } from "@/lib/dashboard-data";
 import {
   Building2, Plus, Users, Copy, Loader2, ArrowRight,
   LifeBuoy, Sparkles, Hash, CheckCircle2, XCircle, Bell,
-  Activity, Zap, ChevronRight, RefreshCw, Crown, ShieldAlert,
+  Zap, ChevronRight, Crown, ShieldAlert,
   Shield, User, TrendingUp,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
-import { formatDistanceToNow } from "date-fns";
 import { Typewriter } from "react-simple-typewriter";
 
 type DashboardSessionUser = {
@@ -513,48 +511,8 @@ export default function DashboardClient({
           </div>
         </motion.div>
 
-        {/* ── RECENT ACTIVITY ── */}
-        {(dashboard?.recentActivity?.length ?? 0) > 0 && (
-          <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.22, duration: 0.45 }}>
-            <div className="flex items-center gap-2 mb-4">
-              <div className="w-1 h-4 rounded-full" style={{ background: `linear-gradient(180deg,${T.violet},${T.emerald})` }} />
-              <span className="text-xs font-semibold uppercase tracking-widest" style={{ color: T.muted }}>Recent Activity</span>
-            </div>
-            <div className="relative overflow-hidden rounded-3xl"
-              style={{ background: T.surface, border: `1px solid ${T.border}`, backdropFilter: "blur(20px)" }}>
-              <div className="h-0.5" style={{ background: `linear-gradient(90deg,${T.violet},${T.accent},transparent)` }} />
-              <div className="p-5 space-y-2">
-                {(dashboard?.recentActivity ?? []).slice(0, 5).map((activity: DashboardActivityItem, i: number) => (
-                  <motion.div key={activity._id ?? i}
-                    initial={{ opacity: 0, x: -12 }} animate={{ opacity: 1, x: 0 }}
-                    transition={{ duration: 0.35, delay: 0.25 + i * 0.06 }}
-                    className="flex items-center gap-3.5 px-4 py-3.5 rounded-2xl transition-all duration-200"
-                    style={{ background: "rgba(255,255,255,0.02)", border: `1px solid ${T.border}` }}
-                    onMouseEnter={e => { const el = e.currentTarget; el.style.border = `1px solid ${T.accentMd}`; el.style.background = T.accentLo; }}
-                    onMouseLeave={e => { const el = e.currentTarget; el.style.border = `1px solid ${T.border}`; el.style.background = "rgba(255,255,255,0.02)"; }}
-                  >
-                    <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
-                      style={{ background: T.accentLo, border: `1px solid ${T.accentMd}` }}>
-                      <Activity size={13} style={{ color: T.accent }} />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm font-medium truncate" style={{ color: T.text }}>
-                        {activity.action?.replaceAll("_", " ")}
-                      </p>
-                    </div>
-                    <span className="text-xs shrink-0 flex items-center gap-1" style={{ color: T.muted }}>
-                      <RefreshCw size={9} />
-                      {formatDistanceToNow(new Date(activity.createdAt), { addSuffix: true })}
-                    </span>
-                  </motion.div>
-                ))}
-              </div>
-            </div>
-          </motion.div>
-        )}
-
         {/* ── WORKSPACES ── */}
-        <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.26, duration: 0.45 }}>
+        <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.22, duration: 0.45 }}>
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2">
               <div className="w-1 h-4 rounded-full" style={{ background: `linear-gradient(180deg,${T.gold},${T.accent})` }} />

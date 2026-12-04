@@ -33,7 +33,7 @@ export type DashboardPayload = {
     unreadNotifications: number;
     pendingTasks: number;
   };
-  recentActivity: DashboardActivityItem[];
+  recentActivity?: DashboardActivityItem[];
 };
 
 type PopulatedMembershipRow = {
@@ -59,10 +59,14 @@ type RawAuditLogRow = {
   } | null;
 };
 
-export async function getUserDashboardData(userId: string): Promise<{
+export async function getUserDashboardData(
+  userId: string,
+  options?: { includeRecentActivity?: boolean }
+): Promise<{
   workspaces: DashboardWorkspaceItem[];
   dashboard: DashboardPayload;
 }> {
+  const includeRecentActivity = options?.includeRecentActivity ?? true;
   await connectDB();
 
   const memberships = await Membership.find({ user: userId })
@@ -101,7 +105,7 @@ export async function getUserDashboardData(userId: string): Promise<{
       assignee: userId,
       status: { $ne: "done" },
     }),
-    workspaceObjectIds.length > 0
+    includeRecentActivity && workspaceObjectIds.length > 0
       ? AuditLog.find({
           workspace: { $in: workspaceObjectIds },
         })
@@ -113,28 +117,31 @@ export async function getUserDashboardData(userId: string): Promise<{
       : Promise.resolve([] as RawAuditLogRow[]),
   ]);
 
-  const recentActivity: DashboardActivityItem[] = rawRecentActivity.map((item) => ({
-    _id: String(item._id),
-    action: item.action || "",
-    createdAt: item.createdAt ? new Date(item.createdAt).toISOString() : "",
-    actor: item.actor
-      ? {
-          _id: item.actor._id ? String(item.actor._id) : undefined,
-          username: item.actor.username,
-          avatar: item.actor.avatar,
-        }
-      : null,
-  }));
+  const dashboard: DashboardPayload = {
+    stats: {
+      workspaceCount: workspaces.length,
+      unreadNotifications,
+      pendingTasks,
+    },
+  };
+
+  if (includeRecentActivity) {
+    dashboard.recentActivity = rawRecentActivity.map((item) => ({
+      _id: String(item._id),
+      action: item.action || "",
+      createdAt: item.createdAt ? new Date(item.createdAt).toISOString() : "",
+      actor: item.actor
+        ? {
+            _id: item.actor._id ? String(item.actor._id) : undefined,
+            username: item.actor.username,
+            avatar: item.actor.avatar,
+          }
+        : null,
+    }));
+  }
 
   return {
     workspaces,
-    dashboard: {
-      stats: {
-        workspaceCount: workspaces.length,
-        unreadNotifications,
-        pendingTasks,
-      },
-      recentActivity,
-    },
+    dashboard,
   };
 }

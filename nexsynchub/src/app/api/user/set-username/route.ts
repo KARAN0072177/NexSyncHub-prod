@@ -4,6 +4,7 @@ import User from "@/models/User";
 import { usernameSchema } from "@/lib/validators/user";
 import { requireAuth } from "@/lib/auth-guard";
 import { handleApiError } from "@/lib/api-error";
+import { clearUserProfileCache } from "@/lib/user-profile-cache";
 
 export async function POST(req: Request) {
   try {
@@ -39,6 +40,8 @@ export async function POST(req: Request) {
     await User.findByIdAndUpdate(session.user.id, {
       username,
     });
+
+    await clearUserProfileCache(session.user.id);
 
     return NextResponse.json({
       message: "Username set successfully",

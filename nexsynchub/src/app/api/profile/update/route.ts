@@ -6,6 +6,7 @@ import User from "@/models/User";
 
 import { requireAuth } from "@/lib/auth-guard";
 import { handleApiError } from "@/lib/api-error";
+import { clearUserProfileCache } from "@/lib/user-profile-cache";
 
 export async function PATCH(
   req: NextRequest
@@ -46,6 +47,7 @@ export async function PATCH(
       bio?.trim() || "";
 
     await user.save();
+    await clearUserProfileCache(session.user.id);
 
     return NextResponse.json({
       success: true,

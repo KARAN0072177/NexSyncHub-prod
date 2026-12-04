@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import express from "express";
 import http from "http";
 import { Server } from "socket.io";
@@ -31,9 +32,17 @@ io.on("connection", (socket) => {
 
     console.log("Connected:", socket.id);
 
-    // 🔥 Join chat channel
+    // 🔥 Join / leave chat channel
     socket.on("join_channel", (channelId) => {
-        socket.join(channelId);
+        if (channelId) {
+            socket.join(channelId);
+        }
+    });
+
+    socket.on("leave_channel", (channelId) => {
+        if (channelId) {
+            socket.leave(channelId);
+        }
     });
 
     // 🔥 Workspace presence
@@ -172,32 +181,60 @@ app.get("/health", (req, res) => {
 });
 
 
+function dispatchEmitPayload({ channelId, event, data, message }) {
+    if (!channelId) return false;
+
+    if (event) {
+        io.to(channelId).emit(event, data);
+    }
+
+    if (message) {
+        io.to(channelId).emit("receive_message", message);
+    }
+
+    return true;
+}
+
+function hasValidBatchEmitSecret(req) {
+    const expected = process.env.SOCKET_EMIT_SECRET;
+    if (!expected) return true;
+
+    const provided = req.headers["x-emit-secret"];
+    if (typeof provided !== "string") return false;
+
+    const expectedBuf = Buffer.from(expected);
+    const providedBuf = Buffer.from(provided);
+    if (expectedBuf.length !== providedBuf.length) return false;
+
+    return crypto.timingSafeEqual(expectedBuf, providedBuf);
+}
+
 // ✅ INTERNAL EMIT API
 app.post("/emit", (req, res) => {
-
     const { channelId, event, data, message } = req.body;
 
-    if (!channelId) {
+    if (!dispatchEmitPayload({ channelId, event, data, message })) {
         return res.status(400).json({
             error: "channelId required"
         });
     }
 
-    // ✅ Flexible events
-    if (event) {
-        io.to(channelId).emit(event, data);
+    res.json({ success: true });
+});
+
+app.post("/emit-batch", (req, res) => {
+    if (!hasValidBatchEmitSecret(req)) {
+        return res.status(401).json({ error: "Unauthorized" });
     }
 
-    // ✅ Backward compatible message event
-    if (message) {
-        io.to(channelId).emit(
-            "receive_message",
-            message
-        );
+    const items = Array.isArray(req.body?.items) ? req.body.items : [];
+    for (const item of items) {
+        if (item && typeof item === "object") {
+            dispatchEmitPayload(item);
+        }
     }
 
     res.json({ success: true });
-
 });
 
 
