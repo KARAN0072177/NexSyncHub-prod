@@ -20,6 +20,7 @@ import {
 } from "@/lib/security";
 import { uploadModerationEvidence } from "@/lib/upload-moderation-evidence";
 import { handleApiError } from "@/lib/api-error";
+import { clearUserProfileCache } from "@/lib/user-profile-cache";
 
 export async function POST(
   req: Request
@@ -237,6 +238,8 @@ export async function POST(
           new: true,
         }
       );
+
+    await clearUserProfileCache(session.user.id);
 
     return NextResponse.json({
       success: true,

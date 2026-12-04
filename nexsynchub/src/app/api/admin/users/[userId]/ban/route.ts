@@ -15,6 +15,10 @@ import {
 } from "@/lib/auth-guard";
 
 import {
+  clearBanCacheForUser,
+} from "@/lib/check-ban";
+
+import {
   requireAdmin,
 } from "@/lib/permissions";
 
@@ -273,6 +277,10 @@ export async function PATCH(
       );
 
     }
+
+    await clearBanCacheForUser(
+      user._id.toString()
+    );
 
     // 🔥 Security log
     await createSecurityLog({

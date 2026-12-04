@@ -10,7 +10,9 @@ export default async function DashboardPage() {
     redirect("/login");
   }
 
-  const { workspaces, dashboard } = await getUserDashboardData(session.user.id);
+  const { workspaces, dashboard } = await getUserDashboardData(session.user.id, {
+    includeRecentActivity: false,
+  });
 
   return (
     <DashboardClient
