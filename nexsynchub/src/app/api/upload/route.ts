@@ -13,8 +13,14 @@ const s3 = new S3Client({
   region: process.env.AWS_REGION,
 });
 
+const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
+const MAX_REQUEST_BYTES = Math.floor(4.6 * 1024 * 1024);
 const MAX_THUMBNAIL_BYTES = 512 * 1024;
 const ALLOWED_THUMBNAIL_TYPES = new Set(["image/jpeg", "image/png"]);
+
+function formatBytesToMB(bytes: number) {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 type ModerationLabel = {
   Name?: string;
@@ -30,12 +36,47 @@ export async function POST(req: Request) {
   try {
     const session = await requireAuth();
 
-    const formData = await req.formData();
+    const contentLength = Number(req.headers.get("content-length") || "0");
+    if (Number.isFinite(contentLength) && contentLength > MAX_REQUEST_BYTES) {
+      return NextResponse.json(
+        {
+          error: `Upload is too large (${formatBytesToMB(contentLength)}). Maximum allowed file size is 4 MB.`,
+        },
+        { status: 413 }
+      );
+    }
+
+    let formData: FormData;
+    try {
+      formData = await req.formData();
+    } catch {
+      return NextResponse.json(
+        { error: "Invalid upload payload. Please try uploading the file again." },
+        { status: 400 }
+      );
+    }
+
     const file = formData.get("file") as File | null;
     const rawThumbnail = formData.get("thumbnail");
 
     if (!file) {
-      return NextResponse.json({ error: "No file" }, { status: 400 });
+      return NextResponse.json({ error: "No file selected for upload." }, { status: 400 });
+    }
+
+    if (file.size === 0) {
+      return NextResponse.json(
+        { error: `${file.name || "File"} is empty (0 bytes) and cannot be uploaded.` },
+        { status: 400 }
+      );
+    }
+
+    if (file.size > MAX_UPLOAD_BYTES) {
+      return NextResponse.json(
+        {
+          error: `${file.name} is too large (${formatBytesToMB(file.size)}). Maximum allowed file size is 4 MB.`,
+        },
+        { status: 413 }
+      );
     }
 
     const buffer = Buffer.from(await file.arrayBuffer());
@@ -63,6 +104,33 @@ export async function POST(req: Request) {
     ) => {
       const moderation = await moderateImage(targetBuffer);
       if (moderation.safe) return null;
+
+      if (moderation.reason === "too_large") {
+        return NextResponse.json(
+          {
+            error: `${filename} exceeds image verification limits (${formatBytesToMB(size)}). Maximum allowed file size is 4 MB.`,
+          },
+          { status: 413 }
+        );
+      }
+
+      if (moderation.reason === "invalid_format") {
+        return NextResponse.json(
+          {
+            error: `${filename} has an unsupported or corrupted image format. Please upload a valid JPG or PNG image.`,
+          },
+          { status: 415 }
+        );
+      }
+
+      if (moderation.reason === "service_error") {
+        return NextResponse.json(
+          {
+            error: `Could not verify ${filename} right now due to an image verification error. Please try again.`,
+          },
+          { status: 503 }
+        );
+      }
 
       const evidence = await uploadModerationEvidence({
         buffer: targetBuffer,
@@ -188,6 +256,12 @@ export async function POST(req: Request) {
     });
   } catch (error) {
     console.error("UPLOAD ERROR:", error);
+    if (error instanceof Error && error.message === "Unauthorized") {
+      return NextResponse.json(
+        { error: "Your session expired. Please sign in again." },
+        { status: 401 }
+      );
+    }
     return handleApiError(error);
   }
 }

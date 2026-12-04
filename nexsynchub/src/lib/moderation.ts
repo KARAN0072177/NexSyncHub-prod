@@ -21,9 +21,25 @@ const BLOCKED_LABELS = [
 // 🔥 Confidence threshold
 const MIN_CONFIDENCE = 80;
 
+export type ModerationFailureReason =
+  | "unsafe"
+  | "too_large"
+  | "invalid_format"
+  | "service_error";
+
+export type ModerationResult = {
+  safe: boolean;
+  labels: Array<{
+    Name?: string;
+    Confidence?: number;
+    ParentName?: string;
+  }>;
+  reason?: ModerationFailureReason;
+};
+
 export async function moderateImage(
   imageBuffer: Buffer
-) {
+): Promise<ModerationResult> {
 
   try {
 
@@ -66,6 +82,8 @@ export async function moderateImage(
 
       labels,
 
+      ...(unsafe ? { reason: "unsafe" as const } : {}),
+
     };
 
   } catch (error) {
@@ -75,11 +93,23 @@ export async function moderateImage(
       error
     );
 
+    const awsError = error as { name?: string; Code?: string; __type?: string };
+    const code = awsError?.Code || awsError?.name || awsError?.__type || "";
+
+    let reason: ModerationFailureReason = "service_error";
+    if (code === "ImageTooLargeException") {
+      reason = "too_large";
+    } else if (code === "InvalidImageFormatException") {
+      reason = "invalid_format";
+    }
+
     return {
 
       safe: false,
 
       labels: [],
+
+      reason,
 
     };
 

@@ -61,12 +61,81 @@ const MESSAGE_BATCH_SIZE = 50;
 const SCROLL_PREFETCH_THRESHOLD_PX = 750;
 const MARK_READ_DEBOUNCE_MS = 1500;
 const TYPING_EMIT_THROTTLE_MS = 1000;
+const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
+const MAX_SAFE_REQUEST_BYTES = 4_400_000;
 
 function formatFileSize(bytes?: number) {
     if (!bytes) return "";
     if (bytes < 1024) return `${bytes} B`;
     if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+async function readApiResponse<T = Record<string, unknown>>(
+    res: Response
+): Promise<{
+    ok: boolean;
+    status: number;
+    data: T | null;
+    errorMessage: string | null;
+}> {
+    let rawText = "";
+    try {
+        rawText = await res.text();
+    } catch {
+        rawText = "";
+    }
+
+    let data: T | null = null;
+    if (rawText) {
+        try {
+            data = JSON.parse(rawText) as T;
+        } catch {
+            data = null;
+        }
+    }
+
+    if (res.ok) {
+        return { ok: true, status: res.status, data, errorMessage: null };
+    }
+
+    const record =
+        data && typeof data === "object" ? (data as Record<string, unknown>) : null;
+    const jsonError =
+        typeof record?.error === "string" && record.error.trim()
+            ? record.error.trim()
+            : typeof record?.message === "string" && record.message.trim()
+                ? record.message.trim()
+                : "";
+
+    let errorMessage = jsonError;
+    if (!errorMessage) {
+        if (res.status === 413) {
+            errorMessage =
+                "File is too large for the server. Maximum allowed size is 4 MB.";
+        } else if (res.status === 401) {
+            errorMessage = "Your session expired. Please sign in again.";
+        } else if (res.status === 403) {
+            errorMessage = "You don't have permission to perform this action.";
+        } else if (res.status === 415) {
+            errorMessage =
+                "Unsupported file format. Please upload a valid file.";
+        } else if (res.status >= 500) {
+            errorMessage =
+                "Server error occurred. Please try again in a moment.";
+        } else {
+            const cleanText = rawText
+                .replace(/<[^>]*>/g, " ")
+                .replace(/\s+/g, " ")
+                .trim();
+            errorMessage =
+                cleanText && cleanText.length <= 180
+                    ? cleanText
+                    : `Request failed (HTTP ${res.status}).`;
+        }
+    }
+
+    return { ok: false, status: res.status, data, errorMessage };
 }
 
 function mergeServerMessage(
@@ -282,10 +351,34 @@ export default function ChatArea({
 
     const [toast, setToast] = useState<{ show: boolean; message: string; type: "success" | "error" | null }>({ show: false, message: "", type: null });
 
-    const showToast = (message: string, type: "success" | "error" = "success") => {
+    const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => {
+        return () => {
+            if (toastTimerRef.current) {
+                clearTimeout(toastTimerRef.current);
+            }
+        };
+    }, []);
+
+    const dismissToast = useCallback(() => {
+        if (toastTimerRef.current) {
+            clearTimeout(toastTimerRef.current);
+            toastTimerRef.current = null;
+        }
+        setToast((p) => ({ ...p, show: false }));
+    }, []);
+
+    const showToast = useCallback((message: string, type: "success" | "error" = "success") => {
+        if (toastTimerRef.current) {
+            clearTimeout(toastTimerRef.current);
+        }
         setToast({ show: true, message, type });
-        setTimeout(() => setToast(p => ({ ...p, show: false })), 4000);
-    };
+        toastTimerRef.current = setTimeout(() => {
+            setToast((p) => ({ ...p, show: false }));
+            toastTimerRef.current = null;
+        }, type === "error" ? 6000 : 4000);
+    }, []);
 
     const bottomRef = useRef<HTMLDivElement>(null);
     const messagesContainerRef = useRef<HTMLDivElement>(null);
@@ -460,9 +553,14 @@ export default function ChatArea({
                     }
 
                     const res = await fetch(`/api/message/list?${params.toString()}`);
-                    const data = await res.json();
+                    const parsed = await readApiResponse<{
+                        messages?: Record<string, unknown>[];
+                        nextCursor?: string | null;
+                        nextCursorId?: string | null;
+                    }>(res);
 
-                    if (!res.ok) return null;
+                    if (!parsed.ok || !parsed.data) return null;
+                    const data = parsed.data;
 
                     const bufferEntry: OlderMessagesBuffer = {
                         cursor: cursorToPrefetch,
@@ -877,10 +975,10 @@ export default function ChatArea({
         const fetchMembers = async () => {
             try {
                 const res = await fetch(`/api/workspace/members?workspaceId=${wsId}`);
-                const data = await res.json();
-                if (res.ok && !cancelled) {
+                const parsed = await readApiResponse<{ members?: WorkspaceMemberDTO[] }>(res);
+                if (parsed.ok && Array.isArray(parsed.data?.members) && !cancelled) {
                     loadedMembersWorkspaceRef.current = wsId;
-                    setMembers(data.members);
+                    setMembers(parsed.data.members);
                 }
             } catch {
                 // Ignore fetch failure
@@ -905,54 +1003,110 @@ export default function ChatArea({
         setUploading(true);
         try {
             const results = await Promise.all(
-                files.map(async (file): Promise<Attachment | null> => {
-                    try {
-                        const thumbBlob = await generateClientThumbnail(file);
-                        const formData = new FormData();
-                        formData.append("file", file);
-                        if (thumbBlob) {
-                            const thumbMimeExt = thumbBlob.type === "image/png" ? "png" : "jpg";
-                            formData.append(
-                                "thumbnail",
-                                thumbBlob,
-                                `thumb-${file.name}.${thumbMimeExt}`
-                            );
+                files.map(
+                    async (
+                        file
+                    ): Promise<{ attachment: Attachment | null; error: string | null }> => {
+                        if (file.size === 0) {
+                            return {
+                                attachment: null,
+                                error: `${file.name} is empty (0 bytes) and cannot be uploaded.`,
+                            };
                         }
 
-                        const res = await fetch("/api/upload", {
-                            method: "POST",
-                            body: formData,
-                        });
-
-                        const data = await res.json();
-
-                        if (!res.ok) {
-                            showToast(data.error || `Upload failed for ${file.name}`, "error");
-                            return null;
+                        if (file.size > MAX_UPLOAD_BYTES) {
+                            return {
+                                attachment: null,
+                                error: `${file.name} is too large (${formatFileSize(file.size)}). Maximum upload size is 4 MB.`,
+                            };
                         }
 
-                        return {
-                            key: data.key,
-                            thumbnailKey: data.thumbnailKey,
-                            url: data.url,
-                            thumbnailUrl: data.thumbnailUrl,
-                            type: data.type,
-                            name: data.name,
-                            size: data.size,
-                        };
-                    } catch {
-                        showToast(`Upload failed for ${file.name}`, "error");
-                        return null;
+                        try {
+                            let thumbBlob: Blob | null = null;
+                            try {
+                                thumbBlob = await generateClientThumbnail(file);
+                            } catch {
+                                thumbBlob = null;
+                            }
+
+                            const formData = new FormData();
+                            formData.append("file", file);
+                            if (
+                                thumbBlob &&
+                                file.size + thumbBlob.size <= MAX_SAFE_REQUEST_BYTES
+                            ) {
+                                const thumbMimeExt =
+                                    thumbBlob.type === "image/png" ? "png" : "jpg";
+                                formData.append(
+                                    "thumbnail",
+                                    thumbBlob,
+                                    `thumb-${file.name}.${thumbMimeExt}`
+                                );
+                            }
+
+                            const res = await fetch("/api/upload", {
+                                method: "POST",
+                                body: formData,
+                            });
+
+                            const parsed = await readApiResponse<Attachment>(res);
+
+                            if (!parsed.ok || !parsed.data) {
+                                const reason =
+                                    parsed.errorMessage || `Upload failed (HTTP ${res.status}).`;
+                                const message = reason
+                                    .toLowerCase()
+                                    .includes(file.name.toLowerCase())
+                                    ? reason
+                                    : `${file.name}: ${reason}`;
+                                return { attachment: null, error: message };
+                            }
+
+                            return {
+                                attachment: {
+                                    key: parsed.data.key,
+                                    thumbnailKey: parsed.data.thumbnailKey,
+                                    url: parsed.data.url,
+                                    thumbnailUrl: parsed.data.thumbnailUrl,
+                                    type: parsed.data.type,
+                                    name: parsed.data.name,
+                                    size: parsed.data.size,
+                                },
+                                error: null,
+                            };
+                        } catch (err) {
+                            const message =
+                                err instanceof TypeError
+                                    ? `Network error while uploading ${file.name}. Check your connection and try again.`
+                                    : `Upload failed for ${file.name}. Please try again.`;
+                            return { attachment: null, error: message };
+                        }
                     }
-                })
+                )
             );
 
-            const uploadedFiles = results.filter(
-                (item): item is Attachment => item !== null
-            );
+            const uploadedFiles = results
+                .map((item) => item.attachment)
+                .filter((item): item is Attachment => item !== null);
+            const uploadErrors = results
+                .map((item) => item.error)
+                .filter((msg): msg is string => Boolean(msg));
 
             if (uploadedFiles.length > 0) {
                 setAttachments((prev) => [...prev, ...uploadedFiles]);
+            }
+
+            if (uploadErrors.length === 1) {
+                showToast(uploadErrors[0], "error");
+            } else if (uploadErrors.length > 1) {
+                const preview = uploadErrors.slice(0, 2).join("\n");
+                const remaining = uploadErrors.length - 2;
+                showToast(
+                    remaining > 0
+                        ? `${preview}\n+${remaining} more upload error${remaining > 1 ? "s" : ""}.`
+                        : preview,
+                    "error"
+                );
             }
         } finally {
             setUploading(false);
@@ -1091,25 +1245,29 @@ export default function ChatArea({
     // 🔥 Create task from message
     const handleCreateTask = async () => {
         if (!selectedMessage || !channel) return;
-        const res = await fetch("/api/task/create", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                title: selectedMessage.content,
-                workspaceId: channel.workspace,
-                channelId: channel._id,
-                priority: selectedMessage.priority,
-                linkedMessage: selectedMessage?._id,
-                assignee: assignee || undefined,
-            }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-            showToast(data.error || "Failed to create task", "error");
-            return;
+        try {
+            const res = await fetch("/api/task/create", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    title: selectedMessage.content,
+                    workspaceId: channel.workspace,
+                    channelId: channel._id,
+                    priority: selectedMessage.priority,
+                    linkedMessage: selectedMessage?._id,
+                    assignee: assignee || undefined,
+                }),
+            });
+            const parsed = await readApiResponse(res);
+            if (!parsed.ok) {
+                showToast(parsed.errorMessage || "Failed to create task", "error");
+                return;
+            }
+            showToast("Task created successfully!", "success");
+            setShowTaskModal(false);
+        } catch {
+            showToast("Network error while creating task", "error");
         }
-        showToast("Task created successfully!", "success");
-        setShowTaskModal(false);
     };
 
     // 🔥 Handle reactions
@@ -1133,7 +1291,7 @@ export default function ChatArea({
 
                 // If they have an existing reaction and it's different from the new one, remove the old one first
                 if (existingReaction && existingReaction.emoji !== emoji) {
-                    await fetch("/api/message/react", {
+                    const removeRes = await fetch("/api/message/react", {
                         method: "PATCH",
                         headers: {
                             "Content-Type": "application/json",
@@ -1143,10 +1301,18 @@ export default function ChatArea({
                             emoji: existingReaction.emoji,
                         }),
                     });
+                    const removeParsed = await readApiResponse(removeRes);
+                    if (!removeParsed.ok) {
+                        showToast(
+                            removeParsed.errorMessage || "Failed to update reaction",
+                            "error"
+                        );
+                        return;
+                    }
                 }
             }
 
-            await fetch(
+            const reactRes = await fetch(
                 "/api/message/react",
                 {
                     method: "PATCH",
@@ -1162,6 +1328,13 @@ export default function ChatArea({
                     }),
                 }
             );
+            const reactParsed = await readApiResponse(reactRes);
+            if (!reactParsed.ok) {
+                showToast(
+                    reactParsed.errorMessage || "Failed to update reaction",
+                    "error"
+                );
+            }
 
         } catch (err) {
 
@@ -1169,10 +1342,11 @@ export default function ChatArea({
                 "REACTION ERROR:",
                 err
             );
+            showToast("Network error while updating reaction", "error");
 
         }
 
-    }, [userId]);
+    }, [showToast, userId]);
 
     const dispatchMessageSend = useCallback(
         async ({
@@ -1225,14 +1399,14 @@ export default function ChatArea({
                         clientTempId,
                     }),
                 });
-                const data = await res.json();
+                const parsed = await readApiResponse<{ data?: Record<string, unknown> }>(res);
 
-                if (res.ok && data?.data) {
+                if (parsed.ok && parsed.data?.data) {
                     updateTargetMessages((prev) =>
-                        mergeServerMessage(prev, data.data as Record<string, unknown>, clientTempId)
+                        mergeServerMessage(prev, parsed.data!.data as Record<string, unknown>, clientTempId)
                     );
                 } else {
-                    const errMsg = data?.error || "Failed to send message";
+                    const errMsg = parsed.errorMessage || "Failed to send message";
                     updateTargetMessages((prev) =>
                         prev.map((m) =>
                             m.clientTempId === clientTempId || String(m._id) === clientTempId
@@ -1254,7 +1428,7 @@ export default function ChatArea({
                 showToast(errMsg, "error");
             }
         },
-        [getCachedChannel, setCachedChannel]
+        [getCachedChannel, setCachedChannel, showToast]
     );
 
     // ✉️ Send message (optimistic + instant composer reset)
@@ -1523,20 +1697,36 @@ export default function ChatArea({
                 `/api/message/context?messageId=${messageId}`
             );
 
-            const data = await res.json();
+            const parsed = await readApiResponse<{
+                messages?: Array<
+                    Record<string, unknown> & {
+                        readBy?: unknown[] | Record<string, unknown>;
+                        seenBy?: unknown[] | Record<string, unknown>;
+                        viewedBy?: unknown[] | Record<string, unknown>;
+                        readers?: unknown[] | Record<string, unknown>;
+                    }
+                >;
+            }>(res);
 
-            if (!res.ok) return;
+            if (!parsed.ok || !Array.isArray(parsed.data?.messages)) {
+                showToast(
+                    parsed.errorMessage || "Failed to load message context",
+                    "error"
+                );
+                return;
+            }
+            const contextMessages = parsed.data.messages;
 
             // 🔥 Replace messages completely
-            setMessages(data.messages);
+            setMessages(contextMessages);
 
             // Initialize seenUsers for the loaded context's last message
-            if (data.messages.length > 0) {
-                const lastMsg = data.messages[data.messages.length - 1];
+            if (contextMessages.length > 0) {
+                const lastMsg = contextMessages[contextMessages.length - 1];
 
                 // Safely extract from possible backend field names
                 let readers = lastMsg.readBy || lastMsg.seenBy || lastMsg.viewedBy || lastMsg.readers || [];
-                if (!Array.isArray(readers) && typeof readers === "object") {
+                if (!Array.isArray(readers) && readers && typeof readers === "object") {
                     readers = Object.keys(readers); // Handle if backend returns a dictionary map
                 }
 
@@ -1560,6 +1750,7 @@ export default function ChatArea({
 
         } catch (err) {
             console.error("Context load failed:", err);
+            showToast("Network error while loading message context", "error");
         }
     };
 
@@ -2657,13 +2848,13 @@ export default function ChatArea({
                         initial={{ opacity: 0, y: 50, scale: 0.95 }}
                         animate={{ opacity: 1, y: 0, scale: 1 }}
                         exit={{ opacity: 0, y: 20, scale: 0.95 }}
-                        className={`fixed bottom-6 right-6 z-[1000] flex items-center gap-3 px-5 py-4 rounded-2xl shadow-2xl border ${toast.type === "success" ? 'bg-emerald-500/10 border-emerald-500/20' : 'bg-red-500/10 border-red-500/20'} backdrop-blur-md`}
+                        className={`fixed bottom-6 right-6 z-[1000] max-w-md flex items-start gap-3 px-5 py-4 rounded-2xl shadow-2xl border ${toast.type === "success" ? 'bg-emerald-500/10 border-emerald-500/20' : 'bg-red-500/10 border-red-500/20'} backdrop-blur-md`}
                     >
                         <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${toast.type === "success" ? 'bg-emerald-500/20 text-emerald-400' : 'bg-red-500/20 text-red-400'}`}>
                             {toast.type === "success" ? <CheckCircle2 size={16} /> : <XCircle size={16} />}
                         </div>
-                        <span className="text-sm font-medium text-gray-200">{toast.message}</span>
-                        <button onClick={() => setToast(p => ({ ...p, show: false }))} className="ml-2 text-gray-500 hover:text-gray-300 transition-colors">
+                        <span className="text-sm font-medium text-gray-200 whitespace-pre-line break-words leading-relaxed">{toast.message}</span>
+                        <button onClick={dismissToast} className="ml-2 mt-0.5 text-gray-500 hover:text-gray-300 transition-colors">
                             <XCircle size={14} />
                         </button>
                     </motion.div>
