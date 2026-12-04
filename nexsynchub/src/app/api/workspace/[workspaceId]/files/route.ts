@@ -5,11 +5,7 @@ import {
   NextResponse,
 } from "next/server";
 
-import {
-
-  getCachedSignedFileUrl,
-
-} from "@/lib/s3";
+import { getCachedSignedFileUrl } from "@/lib/s3";
 
 import {
   connectDB,
@@ -25,13 +21,7 @@ import {
   requireAuth,
 } from "@/lib/auth-guard";
 
-import {
-  handleApiError,
-} from "@/lib/api-error";
-
-import {
-  getSignedFileUrl,
-} from "@/lib/s3";
+import { handleApiError } from "@/lib/api-error";
 
 export async function GET(
 
@@ -55,9 +45,11 @@ export async function GET(
     const session =
       await requireAuth();
 
-    const {
-      workspaceId,
-    } = await params;
+    const { workspaceId } = await params;
+
+    if (!mongoose.Types.ObjectId.isValid(workspaceId)) {
+      return NextResponse.json({ error: "Invalid workspace ID" }, { status: 400 });
+    }
 
     // 🔐 Membership check
     const membership =
@@ -141,6 +133,7 @@ export async function GET(
           _id: 0,
           id: { $concat: [{ $toString: "$_id" }, "-", "$attachments.key"] },
           key: "$attachments.key",
+          thumbnailKey: "$attachments.thumbnailKey",
           type: "$attachments.type",
           name: { $ifNull: ["$attachments.name", "Unnamed File"] },
           size: { $ifNull: ["$attachments.size", 0] },
@@ -159,12 +152,22 @@ export async function GET(
       },
     ]);
 
-    // 🔥 Sign URLs in parallel (no more nested flatMaps!)
+    // 🔥 Sign original & thumbnail URLs in parallel
     const files = await Promise.all(
-      rawFiles.map(async (file) => ({
-        ...file,
-        url: await getCachedSignedFileUrl(file.key),
-      }))
+      rawFiles.map(async (file) => {
+        const [url, thumbnailUrl] = await Promise.all([
+          getCachedSignedFileUrl(file.key),
+          file.thumbnailKey
+            ? getCachedSignedFileUrl(file.thumbnailKey)
+            : Promise.resolve(undefined),
+        ]);
+
+        return {
+          ...file,
+          url,
+          ...(thumbnailUrl ? { thumbnailUrl } : {}),
+        };
+      })
     );
 
     return NextResponse.json({

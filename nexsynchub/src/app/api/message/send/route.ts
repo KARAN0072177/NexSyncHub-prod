@@ -18,7 +18,9 @@ import "@/models/User";
 
 type MessageAttachment = {
   key?: string;
+  thumbnailKey?: string;
   url?: string;
+  thumbnailUrl?: string;
   type?: string;
   name?: string;
   size?: number;
@@ -224,18 +226,31 @@ export async function POST(req: Request) {
             (plainMessage.attachments || []).map(async (att) => {
               if (!att.key) return att;
 
-              const command = new GetObjectCommand({
-                Bucket: process.env.AWS_BUCKET_NAME!,
-                Key: att.key,
-              });
-
-              const signedUrl = await getSignedUrl(s3, command, {
-                expiresIn: 3600,
-              });
+              const [signedUrl, signedThumbnailUrl] = await Promise.all([
+                getSignedUrl(
+                  s3,
+                  new GetObjectCommand({
+                    Bucket: process.env.AWS_BUCKET_NAME!,
+                    Key: att.key,
+                  }),
+                  { expiresIn: 3600 }
+                ),
+                att.thumbnailKey
+                  ? getSignedUrl(
+                      s3,
+                      new GetObjectCommand({
+                        Bucket: process.env.AWS_BUCKET_NAME!,
+                        Key: att.thumbnailKey,
+                      }),
+                      { expiresIn: 3600 }
+                    )
+                  : Promise.resolve(undefined),
+              ]);
 
               return {
                 ...att,
                 url: signedUrl,
+                ...(signedThumbnailUrl ? { thumbnailUrl: signedThumbnailUrl } : {}),
               };
             })
           )

@@ -5,9 +5,9 @@ import { useParams } from "next/navigation";
 import {
   Search, FileText, ImageIcon, Video, Download,
   Calendar, Hash, X, Play, Eye, File,
-  Grid3X3, LayoutList, Layers, Clock,
+  Grid3X3, LayoutList, Layers, ExternalLink,
 } from "lucide-react";
-import { motion, AnimatePresence, useMotionValue, useSpring } from "framer-motion";
+import { motion, AnimatePresence } from "framer-motion";
 
 /* ─── Design Tokens ── Digital Archive / Content Vault ──────────────────── */
 const T = {
@@ -46,10 +46,12 @@ type FileType = "image" | "video" | "file";
 interface WorkspaceFile {
   id: string;
   key: string;
+  thumbnailKey?: string;
   type: FileType;
   name: string;
   size: number;
   url: string;
+  thumbnailUrl?: string;
   uploadedAt: string;
   uploadedBy: { username: string; avatar: string };
   channel: { name: string };
@@ -118,7 +120,7 @@ function SkeletonCard({ idx }: { idx: number }) {
   );
 }
 
-/* ─── File Preview Tile ──────────────────────────────────────────────────── */
+/* ─── File Preview Tile (Low-res thumbnails only until opened) ───────────── */
 function FilePreview({ file, type }: { file: WorkspaceFile; type: FileType }) {
   const cfg = FILE_TYPE_CFG[type];
   const [imgError, setImgError] = useState(false);
@@ -126,8 +128,10 @@ function FilePreview({ file, type }: { file: WorkspaceFile; type: FileType }) {
   if (type === "image" && !imgError) {
     return (
       <img
-        src={file.url}
+        src={file.thumbnailUrl || file.url}
         alt={file.name}
+        loading="lazy"
+        decoding="async"
         className="w-full h-full object-cover transition-transform duration-700 ease-out"
         onError={() => setImgError(true)}
         style={{ willChange: "transform" }}
@@ -138,12 +142,24 @@ function FilePreview({ file, type }: { file: WorkspaceFile; type: FileType }) {
   if (type === "video") {
     return (
       <>
-        <video
-          src={file.url}
-          className="w-full h-full object-cover opacity-70"
-          preload="metadata"
-          muted
-        />
+        {file.thumbnailUrl && !imgError ? (
+          <img
+            src={file.thumbnailUrl}
+            alt={file.name}
+            loading="lazy"
+            decoding="async"
+            onError={() => setImgError(true)}
+            className="w-full h-full object-cover opacity-80 transition-transform duration-700 ease-out"
+            style={{ willChange: "transform" }}
+          />
+        ) : (
+          <div
+            className="w-full h-full flex items-center justify-center"
+            style={{
+              background: `radial-gradient(ellipse 80% 60% at 50% 50%, ${cfg.lo}, rgba(4,7,14,0.95))`,
+            }}
+          />
+        )}
         <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
           <div className="w-12 h-12 rounded-full flex items-center justify-center"
             style={{
@@ -176,9 +192,18 @@ function FilePreview({ file, type }: { file: WorkspaceFile; type: FileType }) {
 }
 
 /* ─── File Card ──────────────────────────────────────────────────────────── */
-function FileCard({ file, idx }: { file: WorkspaceFile; idx: number }) {
+function FileCard({
+  file,
+  idx,
+  onPreview,
+}: {
+  file: WorkspaceFile;
+  idx: number;
+  onPreview: (file: WorkspaceFile) => void;
+}) {
   const cfg = FILE_TYPE_CFG[file.type];
   const [hovered, setHovered] = useState(false);
+  const supportsLightbox = file.type === "image" || file.type === "video";
 
   return (
     <motion.div
@@ -202,8 +227,13 @@ function FileCard({ file, idx }: { file: WorkspaceFile; idx: number }) {
       }}
     >
       {/* ── Preview area ── */}
-      <div className="relative aspect-video overflow-hidden shrink-0"
-        style={{ background: T.bgDeep }}>
+      <div
+        className={`relative aspect-video overflow-hidden shrink-0 ${supportsLightbox ? "cursor-pointer" : ""}`}
+        style={{ background: T.bgDeep }}
+        onClick={() => {
+          if (supportsLightbox) onPreview(file);
+        }}
+      >
         <FilePreview file={file} type={file.type} />
 
         {/* Hover overlay */}
@@ -213,19 +243,36 @@ function FileCard({ file, idx }: { file: WorkspaceFile; idx: number }) {
           transition={{ duration: 0.2 }}
           style={{ background: "rgba(4,7,14,0.65)", backdropFilter: "blur(4px)" }}
         >
-          <motion.a
-            href={file.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            whileHover={{ scale: 1.08, y: -2 }}
-            whileTap={{ scale: 0.94 }}
-            onClick={e => e.stopPropagation()}
-            className="flex flex-col items-center gap-1.5 px-4 py-3 rounded-2xl"
-            style={{ background: "rgba(255,255,255,0.10)", border: "1px solid rgba(255,255,255,0.14)", color: "#fff" }}
-          >
-            <Eye size={18} />
-            <span className="text-[9px] font-black uppercase tracking-widest opacity-70">View</span>
-          </motion.a>
+          {supportsLightbox ? (
+            <motion.button
+              type="button"
+              whileHover={{ scale: 1.08, y: -2 }}
+              whileTap={{ scale: 0.94 }}
+              onClick={e => {
+                e.stopPropagation();
+                onPreview(file);
+              }}
+              className="flex flex-col items-center gap-1.5 px-4 py-3 rounded-2xl cursor-pointer"
+              style={{ background: "rgba(255,255,255,0.10)", border: "1px solid rgba(255,255,255,0.14)", color: "#fff" }}
+            >
+              <Eye size={18} />
+              <span className="text-[9px] font-black uppercase tracking-widest opacity-70">View</span>
+            </motion.button>
+          ) : (
+            <motion.a
+              href={file.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              whileHover={{ scale: 1.08, y: -2 }}
+              whileTap={{ scale: 0.94 }}
+              onClick={e => e.stopPropagation()}
+              className="flex flex-col items-center gap-1.5 px-4 py-3 rounded-2xl"
+              style={{ background: "rgba(255,255,255,0.10)", border: "1px solid rgba(255,255,255,0.14)", color: "#fff" }}
+            >
+              <Eye size={18} />
+              <span className="text-[9px] font-black uppercase tracking-widest opacity-70">View</span>
+            </motion.a>
+          )}
           <motion.a
             href={file.url}
             download
@@ -337,24 +384,44 @@ function FileCard({ file, idx }: { file: WorkspaceFile; idx: number }) {
 
         {/* Actions */}
         <div className="flex items-center gap-2.5 mt-auto pt-1">
-          <motion.a
-            href={file.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            whileHover={{ scale: 1.02, y: -1 }}
-            whileTap={{ scale: 0.97 }}
-            className="flex-1 flex items-center justify-center gap-2 py-3 rounded-2xl text-xs font-black uppercase tracking-wider transition-all"
-            style={{
-              background: `linear-gradient(135deg, ${cfg.lo}, rgba(255,255,255,0.04))`,
-              border: `1px solid ${cfg.mid}`,
-              color: cfg.color,
-              fontFamily: "'JetBrains Mono',monospace",
-              boxShadow: `0 4px 20px ${cfg.glow}`,
-            }}
-          >
-            <Eye size={13} />
-            Open
-          </motion.a>
+          {supportsLightbox ? (
+            <motion.button
+              type="button"
+              onClick={() => onPreview(file)}
+              whileHover={{ scale: 1.02, y: -1 }}
+              whileTap={{ scale: 0.97 }}
+              className="flex-1 flex items-center justify-center gap-2 py-3 rounded-2xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer"
+              style={{
+                background: `linear-gradient(135deg, ${cfg.lo}, rgba(255,255,255,0.04))`,
+                border: `1px solid ${cfg.mid}`,
+                color: cfg.color,
+                fontFamily: "'JetBrains Mono',monospace",
+                boxShadow: `0 4px 20px ${cfg.glow}`,
+              }}
+            >
+              <Eye size={13} />
+              Open
+            </motion.button>
+          ) : (
+            <motion.a
+              href={file.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              whileHover={{ scale: 1.02, y: -1 }}
+              whileTap={{ scale: 0.97 }}
+              className="flex-1 flex items-center justify-center gap-2 py-3 rounded-2xl text-xs font-black uppercase tracking-wider transition-all"
+              style={{
+                background: `linear-gradient(135deg, ${cfg.lo}, rgba(255,255,255,0.04))`,
+                border: `1px solid ${cfg.mid}`,
+                color: cfg.color,
+                fontFamily: "'JetBrains Mono',monospace",
+                boxShadow: `0 4px 20px ${cfg.glow}`,
+              }}
+            >
+              <Eye size={13} />
+              Open
+            </motion.a>
+          )}
           <motion.a
             href={file.url}
             download
@@ -376,9 +443,18 @@ function FileCard({ file, idx }: { file: WorkspaceFile; idx: number }) {
 }
 
 /* ─── List Row ───────────────────────────────────────────────────────────── */
-function FileRow({ file, idx }: { file: WorkspaceFile; idx: number }) {
+function FileRow({
+  file,
+  idx,
+  onPreview,
+}: {
+  file: WorkspaceFile;
+  idx: number;
+  onPreview: (file: WorkspaceFile) => void;
+}) {
   const cfg = FILE_TYPE_CFG[file.type];
   const [hovered, setHovered] = useState(false);
+  const supportsLightbox = file.type === "image" || file.type === "video";
 
   return (
     <motion.div
@@ -396,10 +472,34 @@ function FileRow({ file, idx }: { file: WorkspaceFile; idx: number }) {
       }}
     >
       {/* Thumbnail / icon */}
-      <div className="w-12 h-12 rounded-xl overflow-hidden shrink-0"
-        style={{ background: T.bgDeep, border: `1px solid ${T.border}` }}>
+      <div
+        onClick={() => {
+          if (supportsLightbox) onPreview(file);
+        }}
+        className={`relative w-12 h-12 rounded-xl overflow-hidden shrink-0 ${supportsLightbox ? "cursor-pointer" : ""}`}
+        style={{ background: T.bgDeep, border: `1px solid ${T.border}` }}
+      >
         {file.type === "image" ? (
-          <img src={file.url} alt={file.name} className="w-full h-full object-cover" />
+          <img
+            src={file.thumbnailUrl || file.url}
+            alt={file.name}
+            loading="lazy"
+            decoding="async"
+            className="w-full h-full object-cover"
+          />
+        ) : file.type === "video" && file.thumbnailUrl ? (
+          <>
+            <img
+              src={file.thumbnailUrl}
+              alt={file.name}
+              loading="lazy"
+              decoding="async"
+              className="w-full h-full object-cover opacity-85"
+            />
+            <div className="absolute inset-0 flex items-center justify-center bg-black/25">
+              <Play size={14} style={{ color: cfg.color, marginLeft: 1 }} />
+            </div>
+          </>
         ) : (
           <div className="w-full h-full flex items-center justify-center"
             style={{ background: cfg.lo }}>
@@ -448,11 +548,23 @@ function FileRow({ file, idx }: { file: WorkspaceFile; idx: number }) {
 
       {/* Actions */}
       <div className="flex items-center gap-2 shrink-0">
-        <a href={file.url} target="_blank" rel="noopener noreferrer"
-          className="w-8 h-8 rounded-xl flex items-center justify-center transition-all hover:scale-105"
-          style={{ background: cfg.lo, border: `1px solid ${cfg.mid}`, color: cfg.color }}>
-          <Eye size={13} />
-        </a>
+        {supportsLightbox ? (
+          <button
+            type="button"
+            onClick={() => onPreview(file)}
+            className="w-8 h-8 rounded-xl flex items-center justify-center transition-all hover:scale-105 cursor-pointer"
+            style={{ background: cfg.lo, border: `1px solid ${cfg.mid}`, color: cfg.color }}
+            title="Open full view"
+          >
+            <Eye size={13} />
+          </button>
+        ) : (
+          <a href={file.url} target="_blank" rel="noopener noreferrer"
+            className="w-8 h-8 rounded-xl flex items-center justify-center transition-all hover:scale-105"
+            style={{ background: cfg.lo, border: `1px solid ${cfg.mid}`, color: cfg.color }}>
+            <Eye size={13} />
+          </a>
+        )}
         <a href={file.url} download
           className="w-8 h-8 rounded-xl flex items-center justify-center transition-all hover:scale-105"
           style={{ background: T.iceLo, border: `1px solid ${T.borderMid}`, color: T.iceDim }}>
@@ -517,6 +629,18 @@ export default function WorkspaceFilesPage() {
   const [search, setSearch] = useState("");
   const [activeTab, setActiveTab] = useState<TabKey>("all");
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
+  const [previewFile, setPreviewFile] = useState<WorkspaceFile | null>(null);
+
+  useEffect(() => {
+    if (!previewFile) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setPreviewFile(null);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [previewFile]);
 
   useEffect(() => {
     const fetchFiles = async () => {
@@ -733,7 +857,7 @@ export default function WorkspaceFilesPage() {
             >
               <p className="text-[10px]" style={{ color: T.textMuted, fontFamily: "'JetBrains Mono',monospace" }}>
                 <span style={{ color: T.ice }}>{filteredFiles.length}</span> result{filteredFiles.length !== 1 ? "s" : ""}
-                {search && <span> for "<span style={{ color: T.text }}>{search}</span>"</span>}
+                {search && <span> for &ldquo;<span style={{ color: T.text }}>{search}</span>&rdquo;</span>}
               </p>
             </motion.div>
           )}
@@ -777,7 +901,7 @@ export default function WorkspaceFilesPage() {
               <motion.div layout className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
                 <AnimatePresence mode="popLayout">
                   {filteredFiles.map((file, idx) => (
-                    <FileCard key={file.id} file={file} idx={idx} />
+                    <FileCard key={file.id} file={file} idx={idx} onPreview={setPreviewFile} />
                   ))}
                 </AnimatePresence>
               </motion.div>
@@ -807,7 +931,7 @@ export default function WorkspaceFilesPage() {
                 <div className="p-2">
                   <AnimatePresence mode="popLayout">
                     {filteredFiles.map((file, idx) => (
-                      <FileRow key={file.id} file={file} idx={idx} />
+                      <FileRow key={file.id} file={file} idx={idx} onPreview={setPreviewFile} />
                     ))}
                   </AnimatePresence>
                 </div>
@@ -832,6 +956,87 @@ export default function WorkspaceFilesPage() {
           </>
         )}
       </div>
+
+      {/* Full-Viewport Media Lightbox (loads original resolution only when opened) */}
+      <AnimatePresence>
+        {previewFile && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[2000] flex flex-col items-center justify-center p-4 sm:p-8 bg-black/92 backdrop-blur-md"
+            onClick={() => setPreviewFile(null)}
+          >
+            <div
+              className="absolute top-4 left-4 right-4 flex items-center justify-between gap-4 z-10"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center gap-3 min-w-0 px-3.5 py-2 rounded-2xl bg-white/10 border border-white/10 backdrop-blur-md">
+                <span className="truncate text-sm font-semibold text-white max-w-[200px] sm:max-w-md">
+                  {previewFile.name}
+                </span>
+                <span className="hidden sm:inline text-xs text-gray-300 shrink-0">
+                  {formatSize(previewFile.size)}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={previewFile.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="p-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors"
+                  title="Open original in new tab"
+                >
+                  <ExternalLink size={18} />
+                </a>
+                <a
+                  href={previewFile.url}
+                  download={previewFile.name}
+                  className="p-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors"
+                  title="Download original"
+                >
+                  <Download size={18} />
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPreviewFile(null)}
+                  className="p-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
+                  title="Close"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+            </div>
+
+            {previewFile.type === "video" ? (
+              <motion.video
+                initial={{ scale: 0.94, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                exit={{ scale: 0.94, opacity: 0 }}
+                transition={{ type: "spring", damping: 25, stiffness: 300 }}
+                src={previewFile.url}
+                controls
+                autoPlay
+                playsInline
+                className="max-w-full max-h-[84vh] rounded-2xl shadow-2xl border border-white/10 bg-black"
+                onClick={(e) => e.stopPropagation()}
+              />
+            ) : (
+              <motion.img
+                initial={{ scale: 0.92, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                exit={{ scale: 0.92, opacity: 0 }}
+                transition={{ type: "spring", damping: 25, stiffness: 300 }}
+                src={previewFile.url}
+                alt={previewFile.name}
+                className="max-w-full max-h-[86vh] object-contain rounded-xl shadow-2xl"
+                onClick={(e) => e.stopPropagation()}
+              />
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
