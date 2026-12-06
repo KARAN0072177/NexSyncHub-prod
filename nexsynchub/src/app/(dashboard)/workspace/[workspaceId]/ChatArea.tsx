@@ -3,7 +3,7 @@
 
 import { useEffect, useState, useRef, useCallback, Fragment, useLayoutEffect, useMemo } from "react";
 import { useSession } from "next-auth/react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { socket } from "@/lib/socket";
 import { useWorkspaceData } from "./WorkspaceDataProvider";
 import type { WorkspaceMemberDTO } from "@/lib/workspace-data";
@@ -307,6 +307,10 @@ export default function ChatArea({
     const [loadingChannelMessages, setLoadingChannelMessages] = useState(
         !hasInitialSsrData
     );
+    const [loadedChannelId, setLoadedChannelId] = useState<string | null>(() =>
+        hasInitialSsrData && initialChannelId ? String(initialChannelId) : null
+    );
+    const [isContextMode, setIsContextMode] = useState(false);
     const [typingUsers, setTypingUsers] = useState<any[]>([]);
     const typingTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
     const lastTypingEmitRef = useRef<number>(0);
@@ -380,10 +384,27 @@ export default function ChatArea({
         }, type === "error" ? 6000 : 4000);
     }, []);
 
+    const router = useRouter();
+    const searchParams = useSearchParams();
+    const highlightMessageId = searchParams.get("message");
+
     const bottomRef = useRef<HTMLDivElement>(null);
     const messagesContainerRef = useRef<HTMLDivElement>(null);
     const prevScrollRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
     const skipAutoScrollRef = useRef(false);
+    const pendingScrollToBottomRef = useRef<boolean>(
+        hasInitialSsrData && !highlightMessageId
+    );
+    const isProgrammaticBottomScrollRef = useRef(false);
+    const lastScrollTopRef = useRef(0);
+    const loadedChannelIdRef = useRef<string | null>(
+        hasInitialSsrData && initialChannelId ? String(initialChannelId) : null
+    );
+
+    const setChannelLoaded = useCallback((nextId: string | null) => {
+        loadedChannelIdRef.current = nextId;
+        setLoadedChannelId(nextId);
+    }, []);
     const messagesRef = useRef<any[]>(hasInitialSsrData ? initialMessages : []);
     const cursorRef = useRef<string | null>(
         hasInitialSsrData ? initialNextCursor : null
@@ -586,14 +607,34 @@ export default function ChatArea({
         [getCachedChannel, setCachedChannel]
     );
 
-    const searchParams = useSearchParams();
-    const highlightMessageId = searchParams.get("message");
+    const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
+        const container = messagesContainerRef.current;
+        if (!container) return;
+        if (behavior === "smooth") {
+            isProgrammaticBottomScrollRef.current = true;
+            container.scrollTo({
+                top: container.scrollHeight,
+                behavior: "smooth",
+            });
+        } else {
+            isProgrammaticBottomScrollRef.current = false;
+            container.scrollTop = container.scrollHeight;
+            lastScrollTopRef.current = container.scrollTop;
+        }
+    }, []);
 
     useEffect(() => {
         activeChannelIdRef.current = channel?._id ? String(channel._id) : "";
         activeWorkspaceIdRef.current = channel?.workspace ? String(channel.workspace) : "";
         loadingMoreLockRef.current = false;
+        prevScrollRef.current = null;
+        skipAutoScrollRef.current = false;
+        pendingScrollToBottomRef.current = false;
+        isProgrammaticBottomScrollRef.current = false;
+        lastScrollTopRef.current = 0;
         setLoadingMore(false);
+        setShowScrollBottom(false);
+        setIsContextMode(false);
         if (markReadTimerRef.current) {
             clearTimeout(markReadTimerRef.current);
             markReadTimerRef.current = null;
@@ -647,28 +688,134 @@ export default function ChatArea({
         };
     }, []);
 
+    // 🔥 Load messages around a deep-linked target without overwriting full channel cache
+    const loadMessageContext = useCallback(
+        async (messageId: string, targetChannelId: string) => {
+            setLoadingChannelMessages(true);
+            try {
+                const res = await fetch(
+                    `/api/message/context?messageId=${messageId}`
+                );
+
+                const parsed = await readApiResponse<{
+                    messages?: Array<
+                        Record<string, unknown> & {
+                            readBy?: unknown[] | Record<string, unknown>;
+                            seenBy?: unknown[] | Record<string, unknown>;
+                            viewedBy?: unknown[] | Record<string, unknown>;
+                            readers?: unknown[] | Record<string, unknown>;
+                        }
+                    >;
+                }>(res);
+
+                if (!parsed.ok || !Array.isArray(parsed.data?.messages)) {
+                    showToast(
+                        parsed.errorMessage || "Failed to load message context",
+                        "error"
+                    );
+                    return;
+                }
+
+                if (activeChannelIdRef.current !== targetChannelId) {
+                    return;
+                }
+
+                const contextMessages = parsed.data.messages;
+                skipAutoScrollRef.current = true;
+                pendingScrollToBottomRef.current = false;
+                setIsContextMode(true);
+                setMessages(contextMessages);
+
+                if (contextMessages.length > 0) {
+                    const lastMsg = contextMessages[contextMessages.length - 1];
+
+                    let readers =
+                        lastMsg.readBy ||
+                        lastMsg.seenBy ||
+                        lastMsg.viewedBy ||
+                        lastMsg.readers ||
+                        [];
+                    if (
+                        !Array.isArray(readers) &&
+                        readers &&
+                        typeof readers === "object"
+                    ) {
+                        readers = Object.keys(readers);
+                    }
+
+                    const initialSeen = new Set<string>();
+                    if (Array.isArray(readers)) {
+                        readers.forEach((u) => {
+                            const readerObj =
+                                u && typeof u === "object"
+                                    ? (u as { _id?: unknown; user?: unknown; id?: unknown })
+                                    : null;
+                            const id =
+                                readerObj?._id ||
+                                readerObj?.user ||
+                                readerObj?.id ||
+                                (typeof u === "string" ? u : null);
+                            if (id && String(id) !== String(userId)) {
+                                initialSeen.add(String(id));
+                            }
+                        });
+                    }
+                    setSeenUsers(initialSeen);
+                } else {
+                    setSeenUsers(new Set());
+                }
+
+                applyCursor(null, null);
+                setChannelLoaded(targetChannelId);
+                void markChannelRead(targetChannelId);
+            } catch (err) {
+                console.error("Context load failed:", err);
+                showToast("Network error while loading message context", "error");
+            } finally {
+                if (activeChannelIdRef.current === targetChannelId) {
+                    setLoadingChannelMessages(false);
+                }
+            }
+        },
+        [applyCursor, markChannelRead, setChannelLoaded, showToast, userId]
+    );
+
     // 🔥 HANDLE HIGHLIGHT
     useEffect(() => {
         if (!highlightMessageId) return;
 
         const targetExists = messages.some(
-            (m) => m._id === highlightMessageId
+            (m) => String(m._id) === String(highlightMessageId)
         );
 
         if (!targetExists) return; // ⛔ wait until message is loaded
 
-        setTimeout(() => {
+        let hideTimer: ReturnType<typeof setTimeout> | null = null;
+        const scrollTimer = setTimeout(() => {
             const el = document.getElementById(`msg-${highlightMessageId}`);
+            const container = messagesContainerRef.current;
 
-            if (el) {
-                el.scrollIntoView({ behavior: "smooth", block: "center" });
+            if (el && container) {
+                const containerRect = container.getBoundingClientRect();
+                const elRect = el.getBoundingClientRect();
+                const targetTop =
+                    container.scrollTop +
+                    (elRect.top - containerRect.top) -
+                    container.clientHeight / 2 +
+                    elRect.height / 2;
+                container.scrollTo({
+                    top: Math.max(0, targetTop),
+                    behavior: "smooth",
+                });
                 setActiveHighlight(highlightMessageId);
-
-                const timer = setTimeout(() => setActiveHighlight(null), 3000);
-                return () => clearTimeout(timer);
+                hideTimer = setTimeout(() => setActiveHighlight(null), 3000);
             }
         }, 100);
 
+        return () => {
+            clearTimeout(scrollTimer);
+            if (hideTimer) clearTimeout(hideTimer);
+        };
     }, [messages, highlightMessageId]);
 
     // 📩 Load or restore channel messages cleanly (SSR-seeded on open, hover-preloaded on switch)
@@ -677,14 +824,10 @@ export default function ChatArea({
         let cancelled = false;
         const channelId = String(channel._id);
         const workspaceIdStr = String(channel.workspace);
-        const scrollToBottomOnReady = () => {
+
+        const queueScrollToBottom = () => {
             if (highlightMessageId) return;
-            requestAnimationFrame(() => {
-                const container = messagesContainerRef.current;
-                if (container) {
-                    container.scrollTop = container.scrollHeight;
-                }
-            });
+            pendingScrollToBottomRef.current = true;
         };
 
         // 1) Initial mount already hydrated from server SSR
@@ -696,9 +839,6 @@ export default function ChatArea({
                     ? getFirstUnreadMessageId(initialMessages, unreadCount)
                     : null;
 
-            setFirstUnreadId(nextFirstUnreadId);
-            clearUnreadCount(channelId);
-
             seedCachedChannel(channelId, {
                 messages: initialMessages,
                 cursor: initialNextCursor,
@@ -708,7 +848,21 @@ export default function ChatArea({
                 cachedAt: Date.now(),
             });
 
-            scrollToBottomOnReady();
+            if (highlightMessageId) {
+                const targetInSsr = initialMessages.some(
+                    (m) => String(m._id) === String(highlightMessageId)
+                );
+                if (!targetInSsr) {
+                    void loadMessageContext(highlightMessageId, channelId);
+                    return;
+                }
+            }
+
+            setFirstUnreadId(nextFirstUnreadId);
+            clearUnreadCount(channelId);
+            setIsContextMode(false);
+            setChannelLoaded(channelId);
+            queueScrollToBottom();
             void prefetchOlderMessages(
                 channelId,
                 workspaceIdStr,
@@ -724,7 +878,41 @@ export default function ChatArea({
 
         const cached = getCachedChannel(channelId);
 
+        if (highlightMessageId) {
+            const targetInCurrent =
+                loadedChannelIdRef.current === channelId &&
+                messagesRef.current.some(
+                    (m) => String(m._id) === String(highlightMessageId)
+                );
+            if (targetInCurrent) {
+                return;
+            }
+
+            const targetInCache = cached?.messages.some(
+                (m) => String(m._id) === String(highlightMessageId)
+            );
+            if (cached && targetInCache) {
+                skipAutoScrollRef.current = true;
+                pendingScrollToBottomRef.current = false;
+                setIsContextMode(false);
+                setMessages(cached.messages);
+                applyCursor(cached.cursor, cached.cursorId ?? null);
+                setFirstUnreadId(cached.firstUnreadId);
+                setSeenUsers(new Set(cached.seenUsers));
+                setLoadingChannelMessages(false);
+                setChannelLoaded(channelId);
+                return;
+            }
+
+            void loadMessageContext(highlightMessageId, channelId);
+            return () => {
+                cancelled = true;
+            };
+        }
+
         if (cached) {
+            skipAutoScrollRef.current = true;
+            setIsContextMode(false);
             setMessages(cached.messages);
             applyCursor(cached.cursor, cached.cursorId ?? null);
             const computedFirstUnread =
@@ -734,7 +922,8 @@ export default function ChatArea({
             setFirstUnreadId(computedFirstUnread);
             setSeenUsers(new Set(cached.seenUsers));
             setLoadingChannelMessages(false);
-            scrollToBottomOnReady();
+            setChannelLoaded(channelId);
+            queueScrollToBottom();
             void prefetchOlderMessages(
                 channelId,
                 workspaceIdStr,
@@ -776,6 +965,8 @@ export default function ChatArea({
         }
 
         // 2) Cold switch (not yet hovered/cached) -> fetch /api/message/list only (no unread-counts block)
+        setChannelLoaded(null);
+        setIsContextMode(false);
         setMessages([]);
         applyCursor(null, null);
         setSeenUsers(new Set());
@@ -794,10 +985,12 @@ export default function ChatArea({
                         ? getFirstUnreadMessageId(loaded.messages, unreadCount)
                         : null;
 
+                skipAutoScrollRef.current = true;
                 setMessages(loaded.messages);
                 applyCursor(loaded.cursor, loaded.cursorId ?? null);
                 setSeenUsers(new Set(loaded.seenUsers));
                 setFirstUnreadId(nextFirstUnreadId);
+                setChannelLoaded(channelId);
                 setLoadingChannelMessages(false);
 
                 setCachedChannel(channelId, {
@@ -805,7 +998,7 @@ export default function ChatArea({
                     firstUnreadId: nextFirstUnreadId,
                 });
 
-                scrollToBottomOnReady();
+                queueScrollToBottom();
                 void prefetchOlderMessages(
                     channelId,
                     workspaceIdStr,
@@ -840,15 +1033,25 @@ export default function ChatArea({
         getFirstUnreadMessageId,
         applyCursor,
         prefetchOlderMessages,
+        loadMessageContext,
+        setChannelLoaded,
         initialMessages,
         initialNextCursor,
         initialNextCursorId,
     ]);
 
     useEffect(() => {
-        if (!channel?._id || loadingChannelMessages) return;
+        const channelId = channel?._id ? String(channel._id) : "";
+        if (
+            !channelId ||
+            loadingChannelMessages ||
+            loadedChannelId !== channelId ||
+            isContextMode
+        ) {
+            return;
+        }
 
-        setCachedChannel(String(channel._id), {
+        setCachedChannel(channelId, {
             messages,
             cursor,
             cursorId,
@@ -856,7 +1059,18 @@ export default function ChatArea({
             seenUsers: Array.from(seenUsers),
             cachedAt: Date.now(),
         });
-    }, [channel?._id, messages, cursor, cursorId, firstUnreadId, seenUsers, loadingChannelMessages, setCachedChannel]);
+    }, [
+        channel?._id,
+        loadedChannelId,
+        isContextMode,
+        messages,
+        cursor,
+        cursorId,
+        firstUnreadId,
+        seenUsers,
+        loadingChannelMessages,
+        setCachedChannel,
+    ]);
 
     // 🔥 Load more messages (pagination with early prefetch & zero scroll jump)
     const loadMoreMessages = useCallback(async () => {
@@ -926,45 +1140,97 @@ export default function ChatArea({
 
             if (batch) {
                 applyPrependedBatch(batch);
+            } else {
+                showToast("Could not load older messages. Scroll up to retry.", "error");
             }
         } finally {
             setLoadingMore(false);
             loadingMoreLockRef.current = false;
         }
-    }, [applyCursor, prefetchOlderMessages]);
+    }, [applyCursor, prefetchOlderMessages, showToast]);
 
     // 🔥 Maintain scroll position smoothly before browser repaints
     useLayoutEffect(() => {
         const container = messagesContainerRef.current;
-        if (container && prevScrollRef.current) {
+        if (!container) return;
+
+        if (prevScrollRef.current) {
             const heightDiff = container.scrollHeight - prevScrollRef.current.scrollHeight;
             container.scrollTop = prevScrollRef.current.scrollTop + heightDiff;
             prevScrollRef.current = null;
+            lastScrollTopRef.current = container.scrollTop;
+            return;
         }
-    }, [messages]);
+
+        if (pendingScrollToBottomRef.current && !loadingChannelMessages) {
+            pendingScrollToBottomRef.current = false;
+            isProgrammaticBottomScrollRef.current = false;
+            container.scrollTop = container.scrollHeight;
+            lastScrollTopRef.current = container.scrollTop;
+            setShowScrollBottom(false);
+        }
+    }, [messages, channel?._id, loadedChannelId, loadingChannelMessages]);
+
+    useEffect(() => {
+        if (loadingChannelMessages || isContextMode || !cursor) return;
+        const container = messagesContainerRef.current;
+        if (!container) return;
+
+        if (
+            container.scrollHeight <= container.clientHeight + 40 &&
+            !loadingMoreLockRef.current
+        ) {
+            void loadMoreMessages();
+        }
+    }, [messages, cursor, loadingChannelMessages, isContextMode, loadMoreMessages]);
 
     useEffect(() => {
         const container = messagesContainerRef.current;
         if (!container) return;
 
+        const cancelProgrammaticBottomScroll = () => {
+            isProgrammaticBottomScrollRef.current = false;
+        };
+
         const handleScroll = () => {
             setHoveredMention(null);
             setHoveringReactionDetails(false);
 
-            if (container.scrollTop < SCROLL_PREFETCH_THRESHOLD_PX) {
-                void loadMoreMessages();
+            const currentScrollTop = container.scrollTop;
+            const previousScrollTop = lastScrollTopRef.current;
+            lastScrollTopRef.current = currentScrollTop;
+
+            const distanceFromBottom =
+                container.scrollHeight - currentScrollTop - container.clientHeight;
+            const isNearBottom = distanceFromBottom < 300;
+            setShowScrollBottom(!isNearBottom);
+
+            if (distanceFromBottom < 40) {
+                isProgrammaticBottomScrollRef.current = false;
             }
 
-            const isNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 300;
-            setShowScrollBottom(!isNearBottom);
+            if (isProgrammaticBottomScrollRef.current && currentScrollTop < previousScrollTop) {
+                isProgrammaticBottomScrollRef.current = false;
+            }
+
+            if (
+                !isProgrammaticBottomScrollRef.current &&
+                currentScrollTop < SCROLL_PREFETCH_THRESHOLD_PX
+            ) {
+                void loadMoreMessages();
+            }
         };
 
         container.addEventListener("scroll", handleScroll, { passive: true });
+        container.addEventListener("wheel", cancelProgrammaticBottomScroll, { passive: true });
+        container.addEventListener("touchstart", cancelProgrammaticBottomScroll, { passive: true });
 
         return () => {
             container.removeEventListener("scroll", handleScroll);
+            container.removeEventListener("wheel", cancelProgrammaticBottomScroll);
+            container.removeEventListener("touchstart", cancelProgrammaticBottomScroll);
         };
-    }, [loadMoreMessages]);
+    }, [loadMoreMessages, username, channel?._id]);
 
     // 👥 Fetch members only if not already provided by SSR for this workspace
     useEffect(() => {
@@ -1227,13 +1493,14 @@ export default function ChatArea({
             skipAutoScrollRef.current = false;
             return;
         }
+        if (loadingChannelMessages || pendingScrollToBottomRef.current) return;
         const container = messagesContainerRef.current;
         if (!container) return;
         const isNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 100;
         if (isNearBottom) {
-            bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+            scrollToBottom("smooth");
         }
-    }, [messages]);
+    }, [messages, loadingChannelMessages, scrollToBottom]);
 
     // 🔥 Open task modal
     const openTaskModal = useCallback((msg: any) => {
@@ -1492,7 +1759,7 @@ export default function ChatArea({
         if (fileInputRef.current) fileInputRef.current.value = "";
 
         requestAnimationFrame(() => {
-            bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+            scrollToBottom("smooth");
         });
 
         void dispatchMessageSend({
@@ -1688,82 +1955,6 @@ export default function ChatArea({
 
     };
 
-
-    // 🔥 Load messages until target message is found (for deep linking)
-
-    const loadMessageContext = async (messageId: string) => {
-        try {
-            const res = await fetch(
-                `/api/message/context?messageId=${messageId}`
-            );
-
-            const parsed = await readApiResponse<{
-                messages?: Array<
-                    Record<string, unknown> & {
-                        readBy?: unknown[] | Record<string, unknown>;
-                        seenBy?: unknown[] | Record<string, unknown>;
-                        viewedBy?: unknown[] | Record<string, unknown>;
-                        readers?: unknown[] | Record<string, unknown>;
-                    }
-                >;
-            }>(res);
-
-            if (!parsed.ok || !Array.isArray(parsed.data?.messages)) {
-                showToast(
-                    parsed.errorMessage || "Failed to load message context",
-                    "error"
-                );
-                return;
-            }
-            const contextMessages = parsed.data.messages;
-
-            // 🔥 Replace messages completely
-            setMessages(contextMessages);
-
-            // Initialize seenUsers for the loaded context's last message
-            if (contextMessages.length > 0) {
-                const lastMsg = contextMessages[contextMessages.length - 1];
-
-                // Safely extract from possible backend field names
-                let readers = lastMsg.readBy || lastMsg.seenBy || lastMsg.viewedBy || lastMsg.readers || [];
-                if (!Array.isArray(readers) && readers && typeof readers === "object") {
-                    readers = Object.keys(readers); // Handle if backend returns a dictionary map
-                }
-
-                const initialSeen = new Set<string>();
-                if (Array.isArray(readers)) {
-                    readers.forEach((u: any) => {
-                        const id = u?._id || u?.user || u?.id || (typeof u === "string" ? u : null);
-                        if (id && String(id) !== String(userId)) {
-                            initialSeen.add(String(id));
-                        }
-                    });
-                }
-                setSeenUsers(initialSeen);
-            }
-
-            // 🔥 Stop pagination (optional but recommended)
-            applyCursor(null, null);
-
-            // 🔥 Mark channel as read when deep linking
-            markChannelRead(channel._id);
-
-        } catch (err) {
-            console.error("Context load failed:", err);
-            showToast("Network error while loading message context", "error");
-        }
-    };
-
-    // useEffect for loading message context when highlightMessageId changes
-
-    useEffect(() => {
-        if (!highlightMessageId || !channel?._id) return;
-
-        console.log("🔥 Loading message context...");
-
-        loadMessageContext(highlightMessageId);
-
-    }, [highlightMessageId]);
 
     const getReactionUsernames = useCallback((userIds: any[]) => {
         if (!userIds || userIds.length === 0) return [];
@@ -2404,6 +2595,7 @@ export default function ChatArea({
 
                 <div
                     ref={messagesContainerRef}
+                    style={{ overflowAnchor: "none" }}
                     className="h-full overflow-y-auto overflow-x-hidden px-5 py-4 space-y-4 scrollbar-thin scrollbar-thumb-gray-700 scrollbar-track-transparent"
                 >
 
@@ -2417,10 +2609,26 @@ export default function ChatArea({
                     )}
                 </div>
 
+                {/* Context View Escape Pill */}
+                {isContextMode && !loadingChannelMessages && (
+                    <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 z-20">
+                        <button
+                            type="button"
+                            onClick={() => {
+                                router.replace(`/workspace/${channel.workspace}?channel=${channel._id}`);
+                            }}
+                            className="pointer-events-auto flex items-center gap-2 rounded-full border border-indigo-400/30 bg-indigo-600/95 hover:bg-indigo-500 px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-black/50 backdrop-blur-md transition-all cursor-pointer"
+                        >
+                            <span>Jump to latest messages</span>
+                            <ChevronDown size={14} />
+                        </button>
+                    </div>
+                )}
+
                 {/* Scroll to Bottom Button */}
-                {showScrollBottom && !loadingChannelMessages && (
+                {showScrollBottom && !loadingChannelMessages && !isContextMode && (
                     <button
-                        onClick={() => bottomRef.current?.scrollIntoView({ behavior: "smooth" })}
+                        onClick={() => scrollToBottom("smooth")}
                         className="absolute bottom-4 right-6 p-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-full shadow-lg shadow-black/50 transition-all z-20 group"
                     >
                         <ChevronDown size={20} className="group-hover:translate-y-0.5 transition-transform" />

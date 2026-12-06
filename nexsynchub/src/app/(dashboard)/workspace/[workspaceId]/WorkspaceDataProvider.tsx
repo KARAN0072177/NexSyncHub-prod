@@ -41,6 +41,36 @@ type WorkspaceDataContextValue = {
 const PRELOAD_FRESHNESS_MS = 20_000;
 const CHANNEL_FETCH_LIMIT = 50;
 
+function mergePreloadedMessages(
+  existingMessages: Record<string, unknown>[],
+  latestMessages: Record<string, unknown>[]
+): { merged: Record<string, unknown>[]; preservedHistory: boolean } {
+  if (existingMessages.length === 0) {
+    return { merged: latestMessages, preservedHistory: false };
+  }
+  if (latestMessages.length === 0) {
+    return { merged: existingMessages, preservedHistory: true };
+  }
+
+  const latestIds = new Set(latestMessages.map((m) => String(m._id)));
+  const hasOverlap = existingMessages.some((m) => latestIds.has(String(m._id)));
+  if (!hasOverlap) {
+    return { merged: latestMessages, preservedHistory: false };
+  }
+
+  const latestById = new Map(latestMessages.map((m) => [String(m._id), m]));
+  const updatedExisting = existingMessages.map(
+    (m) => latestById.get(String(m._id)) ?? m
+  );
+  const existingIds = new Set(existingMessages.map((m) => String(m._id)));
+  const brandNew = latestMessages.filter((m) => !existingIds.has(String(m._id)));
+
+  return {
+    merged: [...updatedExisting, ...brandNew],
+    preservedHistory: true,
+  };
+}
+
 const WorkspaceDataContext = createContext<WorkspaceDataContextValue | null>(null);
 
 function extractReadersFromLastMessage(
@@ -197,7 +227,12 @@ export function WorkspaceDataProvider({
 
           if (!res.ok) return null;
 
-          const messages = (data.messages ?? []) as Record<string, unknown>[];
+          const fetchedMessages = (data.messages ?? []) as Record<string, unknown>[];
+          const latestExisting = channelCacheRef.current.get(channelId);
+          const { merged: messages, preservedHistory } = latestExisting
+            ? mergePreloadedMessages(latestExisting.messages, fetchedMessages)
+            : { merged: fetchedMessages, preservedHistory: false };
+
           const seenUsers = extractReadersFromLastMessage(
             messages[messages.length - 1],
             currentUserId
@@ -205,9 +240,15 @@ export function WorkspaceDataProvider({
 
           const payload: CachedChannelPayload = {
             messages,
-            cursor: data.nextCursor ?? null,
-            cursorId: data.nextCursorId ?? null,
-            firstUnreadId: null,
+            cursor: preservedHistory
+              ? latestExisting!.cursor
+              : (data.nextCursor ?? null),
+            cursorId: preservedHistory
+              ? (latestExisting!.cursorId ?? null)
+              : (data.nextCursorId ?? null),
+            firstUnreadId: preservedHistory
+              ? latestExisting!.firstUnreadId
+              : null,
             seenUsers,
             cachedAt: Date.now(),
           };
