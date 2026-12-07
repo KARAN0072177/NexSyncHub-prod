@@ -1,7 +1,11 @@
 // src/lib/s3.ts
 // S3 client and signed URL generator
 
-import { S3Client, GetObjectCommand } from "@aws-sdk/client-s3";
+import {
+  S3Client,
+  GetObjectCommand,
+  DeleteObjectsCommand,
+} from "@aws-sdk/client-s3";
 import { redis } from "@/lib/redis";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
@@ -54,4 +58,35 @@ export async function getCachedSignedFileUrl(key: string) {
   }
 
   return signedUrl;
+}
+
+export async function deleteS3Files(keys: string[]) {
+  const uniqueKeys = Array.from(
+    new Set(keys.map((k) => k.trim()).filter(Boolean))
+  );
+  if (uniqueKeys.length === 0) return;
+
+  const bucket = process.env.AWS_BUCKET_NAME;
+  if (bucket) {
+    for (let i = 0; i < uniqueKeys.length; i += 1000) {
+      const batch = uniqueKeys.slice(i, i + 1000);
+      await s3.send(
+        new DeleteObjectsCommand({
+          Bucket: bucket,
+          Delete: {
+            Objects: batch.map((Key) => ({ Key })),
+            Quiet: true,
+          },
+        })
+      );
+    }
+  }
+
+  if (hasRedis) {
+    await Promise.all(
+      uniqueKeys.map((key) =>
+        redis.del(`signed-url:${key}`).catch(() => {})
+      )
+    );
+  }
 }

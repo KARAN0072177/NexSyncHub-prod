@@ -80,12 +80,24 @@ export async function GET(req: Request) {
       .populate("sender", "username email avatar")
       .lean();
 
+    const sanitizeContextMessage = (m: Record<string, unknown>) =>
+      m.isDeleted
+        ? {
+            ...m,
+            content: "",
+            attachments: [],
+            reactions: [],
+            isEdited: false,
+            deletedByUsername: m.deletedByUsername || "Someone",
+          }
+        : m;
+
     // 🔥 Final ordered messages
     const messages = [
       ...before.reverse(), // oldest → newest
       target,
       ...after,
-    ];
+    ].map((m) => sanitizeContextMessage(m as Record<string, unknown>));
 
     return NextResponse.json({
       messages,

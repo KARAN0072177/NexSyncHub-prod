@@ -12,6 +12,7 @@ import { handleApiError } from "@/lib/api-error";
 type LeanReactionMessage = {
   _id: unknown;
   channel: unknown;
+  isDeleted?: boolean;
   reactions?: Array<{
     emoji: string;
     users?: unknown[];
@@ -46,13 +47,20 @@ export async function PATCH(req: Request) {
     }
 
     const message = await Message.findById(messageId)
-      .select("channel reactions")
+      .select("channel reactions isDeleted")
       .lean<LeanReactionMessage | null>();
 
     if (!message) {
       return NextResponse.json(
         { error: "Message not found" },
         { status: 404 }
+      );
+    }
+
+    if (message.isDeleted) {
+      return NextResponse.json(
+        { error: "Cannot react to a deleted message" },
+        { status: 400 }
       );
     }
 

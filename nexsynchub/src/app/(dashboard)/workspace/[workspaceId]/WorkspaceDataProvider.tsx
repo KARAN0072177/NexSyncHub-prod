@@ -36,6 +36,11 @@ type WorkspaceDataContextValue = {
     channelId: string,
     msg: Record<string, unknown>
   ) => void;
+  updateMessageInCachedChannel: (
+    channelId: string,
+    messageId: string,
+    patch: Record<string, unknown>
+  ) => void;
 };
 
 const PRELOAD_FRESHNESS_MS = 20_000;
@@ -292,6 +297,27 @@ export function WorkspaceDataProvider({
     []
   );
 
+  const updateMessageInCachedChannel = useCallback(
+    (channelId: string, messageId: string, patch: Record<string, unknown>) => {
+      const existing = channelCacheRef.current.get(channelId);
+      if (!existing) return;
+
+      const targetId = String(messageId);
+      if (!existing.messages.some((m) => String(m._id) === targetId)) {
+        return;
+      }
+
+      channelCacheRef.current.set(channelId, {
+        ...existing,
+        messages: existing.messages.map((m) =>
+          String(m._id) === targetId ? { ...m, ...patch } : m
+        ),
+        cachedAt: Date.now(),
+      });
+    },
+    []
+  );
+
   return (
     <WorkspaceDataContext.Provider
       value={{
@@ -308,6 +334,7 @@ export function WorkspaceDataProvider({
         seedCachedChannel,
         preloadChannelMessages,
         appendMessageToCachedChannel,
+        updateMessageInCachedChannel,
       }}
     >
       {children}
