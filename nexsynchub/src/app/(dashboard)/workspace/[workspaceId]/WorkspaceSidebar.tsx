@@ -77,6 +77,7 @@ export default function WorkspaceSidebar({
         incrementUnreadCount,
         preloadChannelMessages,
         appendMessageToCachedChannel,
+        updateMessageInCachedChannel,
     } = useWorkspaceData();
 
     const { data: session } =
@@ -237,10 +238,72 @@ export default function WorkspaceSidebar({
             incrementUnreadCount(channelId);
         };
 
+        const handleMessageUpdated = (payload: {
+            messageId?: string;
+            channelId?: string;
+            content?: string;
+            isEdited?: boolean;
+            editedAt?: string;
+        }) => {
+            if (!payload?.channelId || !payload?.messageId) return;
+            const currentActiveChannelId =
+                activeChannelId ||
+                (pathname === `/workspace/${workspaceId}`
+                    ? channels[0]?._id
+                    : null);
+            if (String(payload.channelId) === String(currentActiveChannelId || "")) {
+                return;
+            }
+            updateMessageInCachedChannel(
+                String(payload.channelId),
+                String(payload.messageId),
+                {
+                    content: payload.content,
+                    isEdited: true,
+                    editedAt: payload.editedAt,
+                }
+            );
+        };
+
+        const handleMessageDeleted = (payload: {
+            messageId?: string;
+            channelId?: string;
+            deletedAt?: string;
+            deletedByUsername?: string;
+        }) => {
+            if (!payload?.channelId || !payload?.messageId) return;
+            const currentActiveChannelId =
+                activeChannelId ||
+                (pathname === `/workspace/${workspaceId}`
+                    ? channels[0]?._id
+                    : null);
+            if (String(payload.channelId) === String(currentActiveChannelId || "")) {
+                return;
+            }
+            updateMessageInCachedChannel(
+                String(payload.channelId),
+                String(payload.messageId),
+                {
+                    content: "",
+                    attachments: [],
+                    reactions: [],
+                    isEdited: false,
+                    editedAt: null,
+                    isDeleted: true,
+                    deletedAt: payload.deletedAt,
+                    deletedByUsername: payload.deletedByUsername || "Someone",
+                }
+            );
+        };
+
         socket.on("receive_message", handler);
+        socket.on("message_updated", handleMessageUpdated);
+        socket.on("message_deleted", handleMessageDeleted);
 
         return () => {
             socket.off("receive_message", handler);
+            socket.off("message_updated", handleMessageUpdated);
+            socket.off("message_deleted", handleMessageDeleted);
         };
     }, [
         channels,
@@ -252,6 +315,7 @@ export default function WorkspaceSidebar({
         clearUnreadCount,
         incrementUnreadCount,
         appendMessageToCachedChannel,
+        updateMessageInCachedChannel,
     ]);
 
     // 🔥 Listen for unread increments

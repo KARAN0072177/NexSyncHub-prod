@@ -85,6 +85,7 @@ export async function GET(
     const rawFiles = await Message.aggregate([
       {
         $match: {
+          isDeleted: { $ne: true },
           attachments: { $exists: true, $ne: [] },
         },
       },

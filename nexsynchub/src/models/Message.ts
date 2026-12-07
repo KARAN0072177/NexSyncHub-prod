@@ -21,6 +21,12 @@ export interface IMessage {
   sender: mongoose.Types.ObjectId;
   type: "user" | "system" | "task_activity";
   task?: mongoose.Types.ObjectId | null;
+  isEdited?: boolean;
+  editedAt?: Date | null;
+  isDeleted?: boolean;
+  deletedAt?: Date | null;
+  deletedBy?: mongoose.Types.ObjectId | null;
+  deletedByUsername?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -112,6 +118,37 @@ const MessageSchema = new Schema<IMessage>(
       ref: "Task",
       default: null,
     },
+
+    isEdited: {
+      type: Boolean,
+      default: false,
+    },
+
+    editedAt: {
+      type: Date,
+      default: null,
+    },
+
+    isDeleted: {
+      type: Boolean,
+      default: false,
+    },
+
+    deletedAt: {
+      type: Date,
+      default: null,
+    },
+
+    deletedBy: {
+      type: Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+
+    deletedByUsername: {
+      type: String,
+      default: null,
+    },
   },
   {
     timestamps: true,
@@ -133,8 +170,9 @@ MessageSchema.pre(
     type?: string;
     content?: string;
     attachments: IAttachment[];
+    isDeleted?: boolean;
   }) {
-    if (this.type === "system") {
+    if (this.type === "system" || this.isDeleted) {
       return;
     }
 

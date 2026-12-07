@@ -35,6 +35,9 @@ import {
     Play,
     Download,
     ExternalLink,
+    Pencil,
+    Trash2,
+    Check,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -427,6 +430,11 @@ export default function ChatArea({
         | null
     >(null);
     const messageInputRef = useRef<HTMLTextAreaElement>(null);
+    const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+    const [editDraft, setEditDraft] = useState("");
+    const [isSavingEdit, setIsSavingEdit] = useState(false);
+    const [deleteConfirmMessage, setDeleteConfirmMessage] = useState<Record<string, unknown> | null>(null);
+    const [isDeletingMessage, setIsDeletingMessage] = useState(false);
     const [recentReactions, setRecentReactions] = useState<string[]>([]);
     const latestReactionSeqRef = useRef<Map<string, number>>(new Map());
 
@@ -741,6 +749,9 @@ export default function ChatArea({
         setShowScrollBottom(false);
         setIsContextMode(false);
         setEmojiPickerTarget(null);
+        setEditingMessageId(null);
+        setEditDraft("");
+        setDeleteConfirmMessage(null);
         if (markReadTimerRef.current) {
             clearTimeout(markReadTimerRef.current);
             markReadTimerRef.current = null;
@@ -1678,12 +1689,74 @@ export default function ChatArea({
             );
         };
 
+        const handleMessageUpdated = ({
+            messageId,
+            content: updatedContent,
+            isEdited,
+            editedAt,
+        }: {
+            messageId?: string;
+            content?: string;
+            isEdited?: boolean;
+            editedAt?: string;
+        }) => {
+            if (!messageId) return;
+            setMessages((prev) =>
+                prev.map((msg) =>
+                    String(msg._id) !== String(messageId)
+                        ? msg
+                        : {
+                              ...msg,
+                              content: updatedContent ?? msg.content,
+                              isEdited: isEdited ?? true,
+                              editedAt: editedAt ?? msg.editedAt,
+                          }
+                )
+            );
+        };
+
+        const handleMessageDeleted = ({
+            messageId,
+            deletedAt,
+            deletedByUsername,
+        }: {
+            messageId?: string;
+            deletedAt?: string;
+            deletedByUsername?: string;
+        }) => {
+            if (!messageId) return;
+            const targetId = String(messageId);
+            setMessages((prev) =>
+                prev.map((msg) =>
+                    String(msg._id) !== targetId
+                        ? msg
+                        : {
+                              ...msg,
+                              content: "",
+                              attachments: [],
+                              reactions: [],
+                              isEdited: false,
+                              editedAt: null,
+                              isDeleted: true,
+                              deletedAt: deletedAt ?? new Date().toISOString(),
+                              deletedByUsername: deletedByUsername || "Someone",
+                          }
+                )
+            );
+            setEditingMessageId((prev) => (prev === targetId ? null : prev));
+            setDeleteConfirmMessage((prev) =>
+                prev && String(prev._id) === targetId ? null : prev
+            );
+        };
+
         socket.on("connect", joinChannelRoom);
         socket.on("receive_message", handleReceiveMessage);
         socket.on("user_typing", handleUserTyping);
         socket.on("user_stop_typing", handleUserStopTyping);
         socket.on("message_seen", handleMessageSeen);
         socket.on("message_reaction_update", handleReactionUpdate);
+        socket.on("message_updated", handleMessageUpdated);
+        socket.on("message_deleted", handleMessageDeleted);
 
         return () => {
             socket.off("connect", joinChannelRoom);
@@ -1692,6 +1765,8 @@ export default function ChatArea({
             socket.off("user_stop_typing", handleUserStopTyping);
             socket.off("message_seen", handleMessageSeen);
             socket.off("message_reaction_update", handleReactionUpdate);
+            socket.off("message_updated", handleMessageUpdated);
+            socket.off("message_deleted", handleMessageDeleted);
         };
     }, [channel._id, userId, getMessageSenderId, scheduleMarkChannelRead]);
 
@@ -1716,6 +1791,229 @@ export default function ChatArea({
         setSelectedMessage({ ...msg, priority: "medium" });
         setShowTaskModal(true);
     }, []);
+
+    const currentUserRole = useMemo(() => {
+        if (!userId) return "";
+        const selfMember = members.find(
+            (m) => String(m?.user?._id || m?.user?.id || m?.user) === String(userId)
+        );
+        return String(selfMember?.role || "").toUpperCase();
+    }, [members, userId]);
+
+    const canEditMessage = useCallback(
+        (msg: Record<string, unknown>) => {
+            if (
+                msg.optimisticStatus ||
+                msg.isDeleted ||
+                msg.type === "system" ||
+                msg.type === "task_activity"
+            ) {
+                return false;
+            }
+            const senderId = getMessageSenderId(msg);
+            return Boolean(senderId && userId && String(senderId) === String(userId));
+        },
+        [getMessageSenderId, userId]
+    );
+
+    const canDeleteMessage = useCallback(
+        (msg: Record<string, unknown>) => {
+            if (
+                msg.optimisticStatus ||
+                msg.isDeleted ||
+                msg.type === "system" ||
+                msg.type === "task_activity"
+            ) {
+                return false;
+            }
+            const senderId = getMessageSenderId(msg);
+            if (!senderId || !userId) return false;
+            if (String(senderId) === String(userId)) {
+                return true;
+            }
+            if (currentUserRole !== "ADMIN") {
+                return false;
+            }
+            const senderMember = members.find(
+                (m) => String(m?.user?._id || m?.user?.id || m?.user) === String(senderId)
+            );
+            const senderRole = String(senderMember?.role || "").toUpperCase();
+            return senderRole === "MEMBER";
+        },
+        [currentUserRole, getMessageSenderId, members, userId]
+    );
+
+    const startEditingMessage = useCallback((msg: Record<string, unknown>) => {
+        setEditingMessageId(String(msg._id));
+        setEditDraft(typeof msg.content === "string" ? msg.content : "");
+    }, []);
+
+    const cancelEditingMessage = useCallback(() => {
+        setEditingMessageId(null);
+        setEditDraft("");
+    }, []);
+
+    const handleSaveEdit = useCallback(async () => {
+        if (!editingMessageId || isSavingEdit) return;
+        const targetMsg = messagesRef.current.find(
+            (m) => String(m._id) === editingMessageId
+        );
+        if (!targetMsg) return;
+
+        const trimmed = editDraft.trim();
+        const hasAttachments =
+            Array.isArray(targetMsg.attachments) && targetMsg.attachments.length > 0;
+        if (!trimmed && !hasAttachments) {
+            showToast("Message cannot be empty.", "error");
+            return;
+        }
+
+        const prevContent = targetMsg.content;
+        const prevIsEdited = Boolean(targetMsg.isEdited);
+        const prevEditedAt = targetMsg.editedAt;
+
+        if (trimmed === String(prevContent || "").trim()) {
+            cancelEditingMessage();
+            return;
+        }
+
+        setIsSavingEdit(true);
+        const optimisticEditedAt = new Date().toISOString();
+
+        // Update UI immediately on confirm click and persist to server
+        setMessages((prev) =>
+            prev.map((m) =>
+                String(m._id) !== editingMessageId
+                    ? m
+                    : {
+                          ...m,
+                          content: trimmed,
+                          isEdited: true,
+                          editedAt: optimisticEditedAt,
+                      }
+            )
+        );
+        cancelEditingMessage();
+
+        try {
+            const res = await fetch("/api/message/edit", {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    messageId: String(targetMsg._id),
+                    content: trimmed,
+                }),
+            });
+            const parsed = await readApiResponse<{
+                content?: string;
+                isEdited?: boolean;
+                editedAt?: string;
+            }>(res);
+
+            if (!parsed.ok) {
+                setMessages((prev) =>
+                    prev.map((m) =>
+                        String(m._id) !== String(targetMsg._id)
+                            ? m
+                            : {
+                                  ...m,
+                                  content: prevContent,
+                                  isEdited: prevIsEdited,
+                                  editedAt: prevEditedAt,
+                              }
+                    )
+                );
+                showToast(parsed.errorMessage || "Failed to edit message.", "error");
+                return;
+            }
+
+            if (parsed.data) {
+                setMessages((prev) =>
+                    prev.map((m) =>
+                        String(m._id) !== String(targetMsg._id)
+                            ? m
+                            : {
+                                  ...m,
+                                  content: parsed.data!.content ?? trimmed,
+                                  isEdited: parsed.data!.isEdited ?? true,
+                                  editedAt: parsed.data!.editedAt ?? optimisticEditedAt,
+                              }
+                    )
+                );
+            }
+        } catch {
+            setMessages((prev) =>
+                prev.map((m) =>
+                    String(m._id) !== String(targetMsg._id)
+                        ? m
+                        : {
+                              ...m,
+                              content: prevContent,
+                              isEdited: prevIsEdited,
+                              editedAt: prevEditedAt,
+                          }
+                )
+            );
+            showToast("Network error while editing message.", "error");
+        } finally {
+            setIsSavingEdit(false);
+        }
+    }, [cancelEditingMessage, editDraft, editingMessageId, isSavingEdit, showToast]);
+
+    const handleConfirmDelete = useCallback(async () => {
+        if (!deleteConfirmMessage || isDeletingMessage) return;
+        const targetId = String(deleteConfirmMessage._id);
+        setIsDeletingMessage(true);
+
+        try {
+            const res = await fetch("/api/message/delete", {
+                method: "DELETE",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ messageId: targetId }),
+            });
+            const parsed = await readApiResponse<{
+                deletedAt?: string;
+                deletedByUsername?: string;
+            }>(res);
+
+            if (!parsed.ok) {
+                showToast(
+                    parsed.errorMessage || "Failed to delete message.",
+                    "error"
+                );
+                return;
+            }
+
+            const deleterName =
+                parsed.data?.deletedByUsername || username || "You";
+            const deletedAt =
+                parsed.data?.deletedAt || new Date().toISOString();
+
+            setMessages((prev) =>
+                prev.map((m) =>
+                    String(m._id) !== targetId
+                        ? m
+                        : {
+                              ...m,
+                              content: "",
+                              attachments: [],
+                              reactions: [],
+                              isEdited: false,
+                              editedAt: null,
+                              isDeleted: true,
+                              deletedAt,
+                              deletedByUsername: deleterName,
+                          }
+                )
+            );
+            setEditingMessageId((prev) => (prev === targetId ? null : prev));
+            setDeleteConfirmMessage(null);
+        } catch {
+            showToast("Network error while deleting message.", "error");
+        } finally {
+            setIsDeletingMessage(false);
+        }
+    }, [deleteConfirmMessage, isDeletingMessage, showToast, username]);
 
     // 🔥 Create task from message
     const handleCreateTask = async () => {
@@ -2431,9 +2729,17 @@ export default function ChatArea({
     const renderedMessagesFeed = useMemo(() => {
         return messages.map((msg, index) => {
             const isOwnMessage = msg.sender?._id === userId || msg.sender === userId;
-            const showSeen = index === messages.length - 1 && seenUsers.size > 0 && isOwnMessage;
+            const isDeleted = Boolean(msg.isDeleted);
+            const showSeen =
+                !isDeleted &&
+                index === messages.length - 1 &&
+                seenUsers.size > 0 &&
+                isOwnMessage;
             const showUnreadBanner = firstUnreadId === msg._id;
-            const hasReactions = msg.reactions?.length > 0;
+            const hasReactions = !isDeleted && msg.reactions?.length > 0;
+            const allowEdit = canEditMessage(msg);
+            const allowDelete = canDeleteMessage(msg);
+            const isEditingThis = editingMessageId === String(msg._id);
 
             if (msg.type === "system" || msg.type === "task_activity") {
                 return (
@@ -2483,19 +2789,90 @@ export default function ChatArea({
                         >
                             <div
                                 data-message-bubble
-                                className={`rounded-2xl px-4 py-2.5 ${isOwnMessage
-                                    ? "bg-indigo-600/20 border border-indigo-500/30 text-gray-200"
-                                    : "bg-gray-800/80 border border-gray-700 text-gray-200"
-                                    }`}
+                                className={`rounded-2xl px-4 py-2.5 ${
+                                    isDeleted
+                                        ? "bg-gray-900/60 border border-gray-800/80 text-gray-400"
+                                        : isOwnMessage
+                                            ? "bg-indigo-600/20 border border-indigo-500/30 text-gray-200"
+                                            : "bg-gray-800/80 border border-gray-700 text-gray-200"
+                                }`}
                             >
-                                {!isOwnMessage && (
-                                    <p className="text-xs font-medium text-indigo-400 mb-1">
-                                        {msg.sender?.username ?? "Unknown"}
-                                    </p>
+                                {!isDeleted && (!isOwnMessage || msg.isEdited) && (
+                                    <div className={`flex items-center justify-between gap-2 ${!isOwnMessage || msg.isEdited ? "mb-1" : ""}`}>
+                                        {!isOwnMessage ? (
+                                            <p className="text-xs font-medium text-indigo-400">
+                                                {msg.sender?.username ?? "Unknown"}
+                                            </p>
+                                        ) : (
+                                            <span />
+                                        )}
+                                        {msg.isEdited && (
+                                            <span
+                                                className="text-[10px] font-medium uppercase tracking-wider text-gray-400/85 select-none"
+                                                title={
+                                                    msg.editedAt
+                                                        ? `Edited ${new Date(msg.editedAt).toLocaleString()}`
+                                                        : "Edited"
+                                                }
+                                            >
+                                                edited
+                                            </span>
+                                        )}
+                                    </div>
                                 )}
-                                <p className="text-sm whitespace-pre-wrap break-words">{renderMessageContent(msg.content)}</p>
 
-                                {msg.attachments?.length > 0 && (
+                                {isDeleted ? (
+                                    <div className="flex items-center gap-2 text-xs italic text-gray-400/90 py-0.5">
+                                        <Trash2 size={13} className="shrink-0 text-gray-500" />
+                                        <span>
+                                            This message was deleted by{" "}
+                                            <span className="font-medium text-gray-300 not-italic">
+                                                {msg.deletedByUsername || "Someone"}
+                                            </span>
+                                        </span>
+                                    </div>
+                                ) : isEditingThis ? (
+                                    <div className="min-w-[220px] sm:min-w-[280px] space-y-2">
+                                        <textarea
+                                            value={editDraft}
+                                            onChange={(e) => setEditDraft(e.target.value)}
+                                            onKeyDown={(e) => {
+                                                if (e.key === "Enter" && !e.shiftKey) {
+                                                    e.preventDefault();
+                                                    void handleSaveEdit();
+                                                } else if (e.key === "Escape") {
+                                                    e.preventDefault();
+                                                    cancelEditingMessage();
+                                                }
+                                            }}
+                                            rows={2}
+                                            autoFocus
+                                            className="w-full rounded-xl bg-gray-900/90 border border-indigo-500/40 px-3 py-2 text-sm text-gray-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 resize-none"
+                                        />
+                                        <div className="flex items-center justify-end gap-2">
+                                            <button
+                                                type="button"
+                                                onClick={cancelEditingMessage}
+                                                className="rounded-lg px-2.5 py-1 text-xs font-medium text-gray-400 hover:bg-gray-800 hover:text-gray-200 transition-colors cursor-pointer"
+                                            >
+                                                Cancel
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={isSavingEdit}
+                                                onClick={() => void handleSaveEdit()}
+                                                className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 px-3 py-1 text-xs font-semibold text-white transition-colors cursor-pointer"
+                                            >
+                                                <Check size={12} />
+                                                Edit
+                                            </button>
+                                        </div>
+                                    </div>
+                                ) : (
+                                    <p className="text-sm whitespace-pre-wrap break-words">{renderMessageContent(msg.content)}</p>
+                                )}
+
+                                {!isDeleted && msg.attachments?.length > 0 && (
                                     <div className="mt-3 space-y-2">
                                         {msg.attachments.map((att: any, i: number) => {
                                             if (att.type?.startsWith("image")) {
@@ -2683,7 +3060,7 @@ export default function ChatArea({
                                 </div>
                             )}
 
-                            {!msg.optimisticStatus && (
+                            {!msg.optimisticStatus && !isDeleted && !isEditingThis && (
                                 <div
                                     className={`absolute -top-4 ${isOwnMessage ? "right-2" : "left-2"} transition-all duration-200 flex items-center z-10 ${hoveredMention || hoveringReactionDetails
                                         ? "opacity-0 pointer-events-none translate-y-2"
@@ -2718,13 +3095,44 @@ export default function ChatArea({
                                         <div className="w-px h-4 bg-gray-700 mx-1" />
 
                                         <button
+                                            type="button"
                                             onClick={() => openTaskModal(msg)}
-                                            className="text-gray-300 hover:text-white hover:bg-gray-700 px-3 h-8 text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                                            className="text-gray-300 hover:text-white hover:bg-gray-700 px-3 h-8 text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
                                             title="Convert to Task"
                                         >
                                             <Flag size={12} />
                                             Task
                                         </button>
+
+                                        {allowEdit && (
+                                            <>
+                                                <div className="w-px h-4 bg-gray-700" />
+                                                <button
+                                                    type="button"
+                                                    onClick={() => startEditingMessage(msg)}
+                                                    className="text-gray-300 hover:text-white hover:bg-gray-700 px-2.5 h-8 text-xs flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer"
+                                                    title="Edit message"
+                                                >
+                                                    <Pencil size={12} />
+                                                    Edit
+                                                </button>
+                                            </>
+                                        )}
+
+                                        {allowDelete && (
+                                            <>
+                                                <div className="w-px h-4 bg-gray-700" />
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setDeleteConfirmMessage(msg)}
+                                                    className="text-rose-400 hover:text-rose-300 hover:bg-rose-500/15 px-2.5 h-8 text-xs flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer"
+                                                    title="Delete message"
+                                                >
+                                                    <Trash2 size={12} />
+                                                    Delete
+                                                </button>
+                                            </>
+                                        )}
                                     </div>
                                 </div>
                             )}
@@ -2764,6 +3172,14 @@ export default function ChatArea({
         handleRetrySend,
         handleDismissFailed,
         openTaskModal,
+        canEditMessage,
+        canDeleteMessage,
+        editingMessageId,
+        editDraft,
+        isSavingEdit,
+        startEditingMessage,
+        cancelEditingMessage,
+        handleSaveEdit,
     ]);
 
     const renderHoveredMentionProfile = () => {
@@ -3323,6 +3739,72 @@ export default function ChatArea({
             <AnimatePresence>
                 {renderHoveredMentionProfile()}
             </AnimatePresence>
+
+            {/* Delete Message Confirmation Modal */}
+            {deleteConfirmMessage && (
+                <div className="fixed inset-0 z-[3200] flex items-center justify-center p-4">
+                    <div
+                        className="absolute inset-0 bg-black/75 backdrop-blur-sm"
+                        onClick={() => {
+                            if (!isDeletingMessage) setDeleteConfirmMessage(null);
+                        }}
+                    />
+                    <div className="relative w-full max-w-sm rounded-2xl border border-gray-800 bg-gray-900 p-6 shadow-2xl">
+                        <div className="mb-4 flex items-center gap-3">
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-rose-500/30 bg-rose-500/15 text-rose-400">
+                                <Trash2 size={18} />
+                            </div>
+                            <div>
+                                <h3 className="text-base font-semibold text-white">
+                                    Delete Message?
+                                </h3>
+                                <p className="text-xs text-gray-400">
+                                    This action cannot be undone.
+                                </p>
+                            </div>
+                        </div>
+
+                        <p className="text-sm text-gray-300 leading-relaxed">
+                            Are you sure you want to delete this message?
+                            {Array.isArray(deleteConfirmMessage.attachments) &&
+                                deleteConfirmMessage.attachments.length > 0 && (
+                                    <span className="block mt-2 text-xs text-rose-300/90">
+                                        All attached media in this message will be permanently deleted from S3 storage, Media Hub, database, and chat.
+                                    </span>
+                                )}
+                        </p>
+
+                        <div className="mt-6 flex justify-end gap-2.5">
+                            <button
+                                type="button"
+                                disabled={isDeletingMessage}
+                                onClick={() => setDeleteConfirmMessage(null)}
+                                className="rounded-lg border border-gray-700 bg-gray-800 px-4 py-2 text-xs font-medium text-gray-300 hover:bg-gray-700 disabled:opacity-50 transition-colors cursor-pointer"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="button"
+                                disabled={isDeletingMessage}
+                                onClick={() => void handleConfirmDelete()}
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-rose-600/20 transition-colors cursor-pointer"
+                            >
+                                {isDeletingMessage ? (
+                                    <>
+                                        <Loader2 size={13} className="animate-spin" />
+                                        Deleting...
+                                    </>
+                                ) : (
+                                    <>
+                                        <Trash2 size={13} />
+                                        Delete
+                                    </>
+                                )}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
 
             {emojiPickerTarget && (
                 <EmojiReactionPicker

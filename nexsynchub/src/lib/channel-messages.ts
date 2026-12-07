@@ -37,6 +37,11 @@ export type SerializedMessageDTO = {
     | null;
   type?: string;
   task?: string | null;
+  isEdited?: boolean;
+  editedAt?: string | null;
+  isDeleted?: boolean;
+  deletedAt?: string | null;
+  deletedByUsername?: string | null;
   createdAt: string;
   updatedAt?: string;
 };
@@ -66,6 +71,11 @@ type LeanMessageDoc = {
     | null;
   type?: string;
   task?: unknown | null;
+  isEdited?: boolean;
+  editedAt?: Date | string | null;
+  isDeleted?: boolean;
+  deletedAt?: Date | string | null;
+  deletedByUsername?: string | null;
   createdAt: Date | string;
   updatedAt?: Date | string;
 };
@@ -96,22 +106,33 @@ function serializeMessage(
     serializedSender = String(msg.sender);
   }
 
+  const isDeleted = Boolean(msg.isDeleted);
+
   return {
     _id: String(msg._id),
-    content: msg.content,
-    attachments,
-    reactions: (msg.reactions || []).map((r) => ({
-      emoji: r.emoji,
-      users: (r.users || []).map((u) =>
-        u && typeof u === "object" && "_id" in u
-          ? String((u as { _id: unknown })._id)
-          : String(u)
-      ),
-    })),
+    content: isDeleted ? "" : msg.content,
+    attachments: isDeleted ? [] : attachments,
+    reactions: isDeleted
+      ? []
+      : (msg.reactions || []).map((r) => ({
+          emoji: r.emoji,
+          users: (r.users || []).map((u) =>
+            u && typeof u === "object" && "_id" in u
+              ? String((u as { _id: unknown })._id)
+              : String(u)
+          ),
+        })),
     channel: String(msg.channel),
     sender: serializedSender,
     type: msg.type,
     task: msg.task ? String(msg.task) : null,
+    isEdited: isDeleted ? false : Boolean(msg.isEdited),
+    editedAt:
+      !isDeleted && msg.editedAt ? new Date(msg.editedAt).toISOString() : null,
+    isDeleted,
+    deletedAt:
+      isDeleted && msg.deletedAt ? new Date(msg.deletedAt).toISOString() : null,
+    deletedByUsername: isDeleted ? (msg.deletedByUsername || "Someone") : null,
     createdAt: new Date(msg.createdAt).toISOString(),
     updatedAt: msg.updatedAt ? new Date(msg.updatedAt).toISOString() : undefined,
   };
@@ -230,6 +251,9 @@ export async function getChannelMessagesPage({
 
   const messagesWithUrls = await Promise.all(
     pageSlice.map(async (msg) => {
+      if (msg.isDeleted) {
+        return serializeMessage(msg, []);
+      }
       const rawAttachments = msg.attachments;
       if (!rawAttachments || rawAttachments.length === 0) {
         return serializeMessage(msg, []);
