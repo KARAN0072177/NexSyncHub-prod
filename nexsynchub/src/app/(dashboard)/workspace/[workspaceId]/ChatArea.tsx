@@ -22,6 +22,7 @@ import {
     Flag,
     User,
     Smile,
+    Plus,
     ChevronDown,
     CheckCircle2,
     XCircle,
@@ -38,6 +39,7 @@ import {
 import { motion, AnimatePresence } from "framer-motion";
 
 import WorkspacePresence from "@/components/chat/WorkspacePresence";
+import { EmojiReactionPicker } from "@/components/chat/EmojiReactionPicker";
 
 type Attachment = {
     key: string;
@@ -63,6 +65,66 @@ const MARK_READ_DEBOUNCE_MS = 1500;
 const TYPING_EMIT_THROTTLE_MS = 1000;
 const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
 const MAX_SAFE_REQUEST_BYTES = 4_400_000;
+const DEFAULT_QUICK_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🔥"];
+const RECENT_REACTIONS_STORAGE_KEY = "nexsynchub_recent_reactions";
+
+type ReactionEntry = {
+    emoji: string;
+    users?: unknown[];
+};
+
+function extractReactionUserId(entry: unknown): string {
+    if (typeof entry === "string") return entry;
+    if (entry && typeof entry === "object") {
+        const obj = entry as { _id?: unknown; id?: unknown; user?: unknown };
+        const raw = obj._id ?? obj.id ?? obj.user;
+        return raw ? String(raw) : "";
+    }
+    return "";
+}
+
+function computeOptimisticReactions(
+    reactions: unknown,
+    currentUserId: string,
+    emoji: string
+): Array<{ emoji: string; users: string[] }> {
+    const existing = Array.isArray(reactions) ? (reactions as ReactionEntry[]) : [];
+    const hadSameEmoji = existing.some(
+        (r) =>
+            r.emoji === emoji &&
+            (r.users || []).some((u) => extractReactionUserId(u) === currentUserId)
+    );
+
+    const nextReactions: Array<{ emoji: string; users: string[] }> = [];
+    let addedToExisting = false;
+
+    for (const r of existing) {
+        const filteredUsers = (r.users || [])
+            .map(extractReactionUserId)
+            .filter((id) => Boolean(id) && id !== currentUserId);
+
+        if (r.emoji === emoji && !hadSameEmoji) {
+            filteredUsers.push(currentUserId);
+            addedToExisting = true;
+        }
+
+        if (filteredUsers.length > 0) {
+            nextReactions.push({
+                emoji: r.emoji,
+                users: filteredUsers,
+            });
+        }
+    }
+
+    if (!hadSameEmoji && !addedToExisting) {
+        nextReactions.push({
+            emoji,
+            users: [currentUserId],
+        });
+    }
+
+    return nextReactions;
+}
 
 function formatFileSize(bytes?: number) {
     if (!bytes) return "";
@@ -352,6 +414,47 @@ export default function ChatArea({
     } | null>(null);
     const [hoveringReactionDetails, setHoveringReactionDetails] = useState(false);
     const mentionHoverTimeout = useRef<any>(null);
+    const [emojiPickerTarget, setEmojiPickerTarget] = useState<
+        | {
+              mode: "reaction";
+              messageId: string;
+              anchorRect: { top: number; left: number; right: number; bottom: number };
+          }
+        | {
+              mode: "composer";
+              anchorRect: { top: number; left: number; right: number; bottom: number };
+          }
+        | null
+    >(null);
+    const messageInputRef = useRef<HTMLTextAreaElement>(null);
+    const [recentReactions, setRecentReactions] = useState<string[]>([]);
+    const latestReactionSeqRef = useRef<Map<string, number>>(new Map());
+
+    useEffect(() => {
+        try {
+            const raw = window.localStorage.getItem(RECENT_REACTIONS_STORAGE_KEY);
+            const parsed = raw ? JSON.parse(raw) : [];
+            if (Array.isArray(parsed)) {
+                setRecentReactions(
+                    parsed.filter((item): item is string => typeof item === "string").slice(0, 6)
+                );
+            }
+        } catch {
+            // Ignore storage errors
+        }
+    }, []);
+
+    const quickReactionEmojis = useMemo(() => {
+        const combined = [...recentReactions, ...DEFAULT_QUICK_REACTIONS];
+        const unique: string[] = [];
+        for (const emoji of combined) {
+            if (!unique.includes(emoji)) {
+                unique.push(emoji);
+            }
+            if (unique.length >= 6) break;
+        }
+        return unique;
+    }, [recentReactions]);
 
     const [toast, setToast] = useState<{ show: boolean; message: string; type: "success" | "error" | null }>({ show: false, message: "", type: null });
 
@@ -418,6 +521,8 @@ export default function ChatArea({
     const loadedMembersWorkspaceRef = useRef<string>(
         initialMembers.length > 0 && channel?.workspace ? String(channel.workspace) : ""
     );
+    const dragCounterRef = useRef(0);
+    const uploadingRef = useRef(false);
     const olderMessagesBufferRef = useRef<Map<string, OlderMessagesBuffer>>(new Map());
     const prefetchPromisesRef = useRef<Map<string, Promise<OlderMessagesBuffer | null>>>(new Map());
     const loadingMoreLockRef = useRef(false);
@@ -635,6 +740,7 @@ export default function ChatArea({
         setLoadingMore(false);
         setShowScrollBottom(false);
         setIsContextMode(false);
+        setEmojiPickerTarget(null);
         if (markReadTimerRef.current) {
             clearTimeout(markReadTimerRef.current);
             markReadTimerRef.current = null;
@@ -1195,6 +1301,7 @@ export default function ChatArea({
         const handleScroll = () => {
             setHoveredMention(null);
             setHoveringReactionDetails(false);
+            setEmojiPickerTarget(null);
 
             const currentScrollTop = container.scrollTop;
             const previousScrollTop = lastScrollTopRef.current;
@@ -1257,128 +1364,229 @@ export default function ChatArea({
         };
     }, [channel?.workspace]);
 
-    // 🔥 FILE UPLOAD (PARALLEL + CLIENT THUMBNAILS)
-    const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-        if (uploading) {
-            showToast("Please wait for upload to finish", "error");
-            return;
-        }
-        const files = e.target.files ? Array.from(e.target.files) : [];
-        if (files.length === 0) return;
+    // 🔥 FILE UPLOAD (PARALLEL + CLIENT THUMBNAILS — shared by picker, paste, & drag-and-drop)
+    const uploadFiles = useCallback(
+        async (rawFiles: File[]) => {
+            if (isSystemChannel) return;
+            if (uploadingRef.current) {
+                showToast("Please wait for upload to finish", "error");
+                return;
+            }
+            if (rawFiles.length === 0) return;
 
-        setUploading(true);
-        try {
-            const results = await Promise.all(
-                files.map(
-                    async (
-                        file
-                    ): Promise<{ attachment: Attachment | null; error: string | null }> => {
-                        if (file.size === 0) {
-                            return {
-                                attachment: null,
-                                error: `${file.name} is empty (0 bytes) and cannot be uploaded.`,
-                            };
-                        }
+            uploadingRef.current = true;
+            setUploading(true);
+            try {
+                const results = await Promise.all(
+                    rawFiles.map(
+                        async (
+                            file
+                        ): Promise<{ attachment: Attachment | null; error: string | null }> => {
+                            if (file.size === 0) {
+                                return {
+                                    attachment: null,
+                                    error: `${file.name} is empty (0 bytes) and cannot be uploaded.`,
+                                };
+                            }
 
-                        if (file.size > MAX_UPLOAD_BYTES) {
-                            return {
-                                attachment: null,
-                                error: `${file.name} is too large (${formatFileSize(file.size)}). Maximum upload size is 4 MB.`,
-                            };
-                        }
+                            if (file.size > MAX_UPLOAD_BYTES) {
+                                return {
+                                    attachment: null,
+                                    error: `${file.name} is too large (${formatFileSize(file.size)}). Maximum upload size is 4 MB.`,
+                                };
+                            }
 
-                        try {
-                            let thumbBlob: Blob | null = null;
                             try {
-                                thumbBlob = await generateClientThumbnail(file);
-                            } catch {
-                                thumbBlob = null;
-                            }
+                                let thumbBlob: Blob | null = null;
+                                try {
+                                    thumbBlob = await generateClientThumbnail(file);
+                                } catch {
+                                    thumbBlob = null;
+                                }
 
-                            const formData = new FormData();
-                            formData.append("file", file);
-                            if (
-                                thumbBlob &&
-                                file.size + thumbBlob.size <= MAX_SAFE_REQUEST_BYTES
-                            ) {
-                                const thumbMimeExt =
-                                    thumbBlob.type === "image/png" ? "png" : "jpg";
-                                formData.append(
-                                    "thumbnail",
-                                    thumbBlob,
-                                    `thumb-${file.name}.${thumbMimeExt}`
-                                );
-                            }
+                                const formData = new FormData();
+                                formData.append("file", file);
+                                if (
+                                    thumbBlob &&
+                                    file.size + thumbBlob.size <= MAX_SAFE_REQUEST_BYTES
+                                ) {
+                                    const thumbMimeExt =
+                                        thumbBlob.type === "image/png" ? "png" : "jpg";
+                                    formData.append(
+                                        "thumbnail",
+                                        thumbBlob,
+                                        `thumb-${file.name}.${thumbMimeExt}`
+                                    );
+                                }
 
-                            const res = await fetch("/api/upload", {
-                                method: "POST",
-                                body: formData,
-                            });
+                                const res = await fetch("/api/upload", {
+                                    method: "POST",
+                                    body: formData,
+                                });
 
-                            const parsed = await readApiResponse<Attachment>(res);
+                                const parsed = await readApiResponse<Attachment>(res);
 
-                            if (!parsed.ok || !parsed.data) {
-                                const reason =
-                                    parsed.errorMessage || `Upload failed (HTTP ${res.status}).`;
-                                const message = reason
-                                    .toLowerCase()
-                                    .includes(file.name.toLowerCase())
-                                    ? reason
-                                    : `${file.name}: ${reason}`;
+                                if (!parsed.ok || !parsed.data) {
+                                    const reason =
+                                        parsed.errorMessage || `Upload failed (HTTP ${res.status}).`;
+                                    const message = reason
+                                        .toLowerCase()
+                                        .includes(file.name.toLowerCase())
+                                        ? reason
+                                        : `${file.name}: ${reason}`;
+                                    return { attachment: null, error: message };
+                                }
+
+                                return {
+                                    attachment: {
+                                        key: parsed.data.key,
+                                        thumbnailKey: parsed.data.thumbnailKey,
+                                        url: parsed.data.url,
+                                        thumbnailUrl: parsed.data.thumbnailUrl,
+                                        type: parsed.data.type,
+                                        name: parsed.data.name,
+                                        size: parsed.data.size,
+                                    },
+                                    error: null,
+                                };
+                            } catch (err) {
+                                const message =
+                                    err instanceof TypeError
+                                        ? `Network error while uploading ${file.name}. Check your connection and try again.`
+                                        : `Upload failed for ${file.name}. Please try again.`;
                                 return { attachment: null, error: message };
                             }
-
-                            return {
-                                attachment: {
-                                    key: parsed.data.key,
-                                    thumbnailKey: parsed.data.thumbnailKey,
-                                    url: parsed.data.url,
-                                    thumbnailUrl: parsed.data.thumbnailUrl,
-                                    type: parsed.data.type,
-                                    name: parsed.data.name,
-                                    size: parsed.data.size,
-                                },
-                                error: null,
-                            };
-                        } catch (err) {
-                            const message =
-                                err instanceof TypeError
-                                    ? `Network error while uploading ${file.name}. Check your connection and try again.`
-                                    : `Upload failed for ${file.name}. Please try again.`;
-                            return { attachment: null, error: message };
                         }
-                    }
-                )
-            );
-
-            const uploadedFiles = results
-                .map((item) => item.attachment)
-                .filter((item): item is Attachment => item !== null);
-            const uploadErrors = results
-                .map((item) => item.error)
-                .filter((msg): msg is string => Boolean(msg));
-
-            if (uploadedFiles.length > 0) {
-                setAttachments((prev) => [...prev, ...uploadedFiles]);
-            }
-
-            if (uploadErrors.length === 1) {
-                showToast(uploadErrors[0], "error");
-            } else if (uploadErrors.length > 1) {
-                const preview = uploadErrors.slice(0, 2).join("\n");
-                const remaining = uploadErrors.length - 2;
-                showToast(
-                    remaining > 0
-                        ? `${preview}\n+${remaining} more upload error${remaining > 1 ? "s" : ""}.`
-                        : preview,
-                    "error"
+                    )
                 );
+
+                const uploadedFiles = results
+                    .map((item) => item.attachment)
+                    .filter((item): item is Attachment => item !== null);
+                const uploadErrors = results
+                    .map((item) => item.error)
+                    .filter((msg): msg is string => Boolean(msg));
+
+                if (uploadedFiles.length > 0) {
+                    setAttachments((prev) => [...prev, ...uploadedFiles]);
+                }
+
+                if (uploadErrors.length === 1) {
+                    showToast(uploadErrors[0], "error");
+                } else if (uploadErrors.length > 1) {
+                    const preview = uploadErrors.slice(0, 2).join("\n");
+                    const remaining = uploadErrors.length - 2;
+                    showToast(
+                        remaining > 0
+                            ? `${preview}\n+${remaining} more upload error${remaining > 1 ? "s" : ""}.`
+                            : preview,
+                        "error"
+                    );
+                }
+            } finally {
+                uploadingRef.current = false;
+                setUploading(false);
+                if (fileInputRef.current) fileInputRef.current.value = "";
             }
-        } finally {
-            setUploading(false);
-            if (fileInputRef.current) fileInputRef.current.value = "";
-        }
+        },
+        [isSystemChannel, showToast]
+    );
+
+    const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+        const files = e.target.files ? Array.from(e.target.files) : [];
+        void uploadFiles(files);
     };
+
+    const handlePasteMedia = useCallback(
+        (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+            if (isSystemChannel) return;
+
+            const clipboardFiles: File[] = [];
+            if (e.clipboardData?.files?.length) {
+                clipboardFiles.push(...Array.from(e.clipboardData.files));
+            } else if (e.clipboardData?.items?.length) {
+                for (const item of Array.from(e.clipboardData.items)) {
+                    if (item.kind === "file") {
+                        const file = item.getAsFile();
+                        if (file) clipboardFiles.push(file);
+                    }
+                }
+            }
+
+            if (clipboardFiles.length === 0) return;
+
+            e.preventDefault();
+            const normalizedFiles = clipboardFiles.map((file, idx) => {
+                if (file.name && file.name !== "image.png") return file;
+                const ext = file.type.split("/")[1]?.split(";")[0] || "png";
+                const suffix = clipboardFiles.length > 1 ? `-${idx + 1}` : "";
+                return new globalThis.File(
+                    [file],
+                    `pasted-${Date.now()}${suffix}.${ext}`,
+                    { type: file.type || "image/png" }
+                );
+            });
+            void uploadFiles(normalizedFiles);
+        },
+        [isSystemChannel, uploadFiles]
+    );
+
+    const handleDragEnter = useCallback(
+        (e: React.DragEvent<HTMLDivElement>) => {
+            if (isSystemChannel) return;
+            if (!e.dataTransfer?.types?.includes("Files")) return;
+            e.preventDefault();
+            e.stopPropagation();
+            dragCounterRef.current += 1;
+            setIsDraggingOver(true);
+        },
+        [isSystemChannel]
+    );
+
+    const handleDragOver = useCallback(
+        (e: React.DragEvent<HTMLDivElement>) => {
+            if (isSystemChannel) return;
+            if (!e.dataTransfer?.types?.includes("Files")) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.dataTransfer) {
+                e.dataTransfer.dropEffect = "copy";
+            }
+        },
+        [isSystemChannel]
+    );
+
+    const handleDragLeave = useCallback(
+        (e: React.DragEvent<HTMLDivElement>) => {
+            if (isSystemChannel) return;
+            if (!e.dataTransfer?.types?.includes("Files")) return;
+            e.preventDefault();
+            e.stopPropagation();
+            dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+            if (dragCounterRef.current === 0) {
+                setIsDraggingOver(false);
+            }
+        },
+        [isSystemChannel]
+    );
+
+    const handleDropFiles = useCallback(
+        (e: React.DragEvent<HTMLDivElement>) => {
+            if (isSystemChannel) return;
+            e.preventDefault();
+            e.stopPropagation();
+            dragCounterRef.current = 0;
+            setIsDraggingOver(false);
+
+            const droppedFiles = e.dataTransfer?.files
+                ? Array.from(e.dataTransfer.files)
+                : [];
+            if (droppedFiles.length > 0) {
+                void uploadFiles(droppedFiles);
+            }
+        },
+        [isSystemChannel, uploadFiles]
+    );
 
     const removeAttachment = (index: number) => {
         setAttachments((prev) => prev.filter((_, i) => i !== index));
@@ -1537,83 +1745,178 @@ export default function ChatArea({
         }
     };
 
-    // 🔥 Handle reactions
+    // 🔥 Handle reactions (instant optimistic + single atomic server update)
+    const handleReaction = useCallback(
+        async (messageId: string, emoji: string) => {
+            if (!userId) return;
 
-    const handleReaction = useCallback(async (
-        messageId: string,
-        emoji: string
-    ) => {
+            const normalizedMessageId = String(messageId);
+            const currentUserId = String(userId);
+            const targetMsg = messagesRef.current.find(
+                (m) => String(m._id) === normalizedMessageId
+            );
+            const previousReactions = Array.isArray(targetMsg?.reactions)
+                ? targetMsg.reactions
+                : [];
 
-        try {
-            const msg = messagesRef.current.find((m) => String(m._id) === String(messageId));
+            const nextSeq =
+                (latestReactionSeqRef.current.get(normalizedMessageId) || 0) + 1;
+            latestReactionSeqRef.current.set(normalizedMessageId, nextSeq);
 
-            if (msg?.reactions) {
-                // Find if the user has already reacted with a different emoji
-                const existingReaction = msg.reactions.find((r: any) =>
-                    r.users?.some(
-                        (id: any) =>
-                            String(typeof id === "object" ? id._id || id.id : id) === String(userId)
-                    )
-                );
+            const optimisticReactions = computeOptimisticReactions(
+                previousReactions,
+                currentUserId,
+                emoji
+            );
 
-                // If they have an existing reaction and it's different from the new one, remove the old one first
-                if (existingReaction && existingReaction.emoji !== emoji) {
-                    const removeRes = await fetch("/api/message/react", {
-                        method: "PATCH",
-                        headers: {
-                            "Content-Type": "application/json",
-                        },
-                        body: JSON.stringify({
-                            messageId,
-                            emoji: existingReaction.emoji,
-                        }),
-                    });
-                    const removeParsed = await readApiResponse(removeRes);
-                    if (!removeParsed.ok) {
-                        showToast(
-                            removeParsed.errorMessage || "Failed to update reaction",
-                            "error"
+            const didAddEmoji = optimisticReactions.some(
+                (r) => r.emoji === emoji && r.users.includes(currentUserId)
+            );
+
+            if (didAddEmoji) {
+                setRecentReactions((prev) => {
+                    const updated = [emoji, ...prev.filter((item) => item !== emoji)].slice(0, 6);
+                    try {
+                        window.localStorage.setItem(
+                            RECENT_REACTIONS_STORAGE_KEY,
+                            JSON.stringify(updated)
                         );
-                        return;
+                    } catch {
+                        // Ignore storage errors
                     }
-                }
+                    return updated;
+                });
             }
 
-            const reactRes = await fetch(
-                "/api/message/react",
-                {
+            setMessages((prev) =>
+                prev.map((m) =>
+                    String(m._id) !== normalizedMessageId
+                        ? m
+                        : { ...m, reactions: optimisticReactions }
+                )
+            );
+
+            try {
+                const reactRes = await fetch("/api/message/react", {
                     method: "PATCH",
-
-                    headers: {
-                        "Content-Type":
-                            "application/json",
-                    },
-
+                    headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
-                        messageId,
+                        messageId: normalizedMessageId,
                         emoji,
                     }),
+                });
+                const reactParsed = await readApiResponse<{
+                    reactions?: Array<{ emoji: string; users: string[] }>;
+                }>(reactRes);
+
+                if (latestReactionSeqRef.current.get(normalizedMessageId) !== nextSeq) {
+                    return;
                 }
+
+                if (!reactParsed.ok) {
+                    setMessages((prev) =>
+                        prev.map((m) =>
+                            String(m._id) !== normalizedMessageId
+                                ? m
+                                : { ...m, reactions: previousReactions }
+                        )
+                    );
+                    showToast(
+                        reactParsed.errorMessage || "Failed to update reaction",
+                        "error"
+                    );
+                    return;
+                }
+
+                if (Array.isArray(reactParsed.data?.reactions)) {
+                    setMessages((prev) =>
+                        prev.map((m) =>
+                            String(m._id) !== normalizedMessageId
+                                ? m
+                                : { ...m, reactions: reactParsed.data!.reactions }
+                        )
+                    );
+                }
+            } catch (err) {
+                console.error("REACTION ERROR:", err);
+                if (latestReactionSeqRef.current.get(normalizedMessageId) === nextSeq) {
+                    setMessages((prev) =>
+                        prev.map((m) =>
+                            String(m._id) !== normalizedMessageId
+                                ? m
+                                : { ...m, reactions: previousReactions }
+                        )
+                    );
+                    showToast("Network error while updating reaction", "error");
+                }
+            }
+        },
+        [showToast, userId]
+    );
+
+    const openEmojiPicker = useCallback(
+        (messageId: string, anchorEl: HTMLElement) => {
+            const rect = anchorEl.getBoundingClientRect();
+            setEmojiPickerTarget((prev) =>
+                prev?.mode === "reaction" && prev.messageId === messageId
+                    ? null
+                    : {
+                          mode: "reaction",
+                          messageId,
+                          anchorRect: {
+                              top: rect.top,
+                              left: rect.left,
+                              right: rect.right,
+                              bottom: rect.bottom,
+                          },
+                      }
             );
-            const reactParsed = await readApiResponse(reactRes);
-            if (!reactParsed.ok) {
-                showToast(
-                    reactParsed.errorMessage || "Failed to update reaction",
-                    "error"
-                );
+        },
+        []
+    );
+
+    const openComposerEmojiPicker = useCallback((anchorEl: HTMLElement) => {
+        const rect = anchorEl.getBoundingClientRect();
+        setEmojiPickerTarget((prev) =>
+            prev?.mode === "composer"
+                ? null
+                : {
+                      mode: "composer",
+                      anchorRect: {
+                          top: rect.top,
+                          left: rect.left,
+                          right: rect.right,
+                          bottom: rect.bottom,
+                      },
+                  }
+        );
+    }, []);
+
+    const insertEmojiAtCursor = useCallback(
+        (emoji: string) => {
+            const input = messageInputRef.current;
+            if (!input) {
+                setContent((prev) => prev + emoji);
+                return;
             }
 
-        } catch (err) {
+            const start = input.selectionStart ?? content.length;
+            const end = input.selectionEnd ?? content.length;
 
-            console.error(
-                "REACTION ERROR:",
-                err
-            );
-            showToast("Network error while updating reaction", "error");
+            setContent((prev) => {
+                const safeStart = Math.min(start, prev.length);
+                const safeEnd = Math.min(end, prev.length);
+                return prev.slice(0, safeStart) + emoji + prev.slice(safeEnd);
+            });
 
-        }
-
-    }, [showToast, userId]);
+            requestAnimationFrame(() => {
+                const nextPos = start + emoji.length;
+                input.focus();
+                input.setSelectionRange(nextPos, nextPos);
+            });
+        },
+        [content.length]
+    );
 
     const dispatchMessageSend = useCallback(
         async ({
@@ -2331,6 +2634,14 @@ export default function ChatArea({
                                             </div>
                                         );
                                     })}
+                                    <button
+                                        type="button"
+                                        onClick={(e) => openEmojiPicker(String(msg._id), e.currentTarget)}
+                                        className="ml-0.5 flex h-5 w-5 items-center justify-center rounded-full text-gray-400 hover:bg-gray-800 hover:text-gray-100 transition-colors cursor-pointer"
+                                        title="Add reaction"
+                                    >
+                                        <Plus size={12} />
+                                    </button>
                                 </div>
                             )}
 
@@ -2376,20 +2687,32 @@ export default function ChatArea({
                                 <div
                                     className={`absolute -top-4 ${isOwnMessage ? "right-2" : "left-2"} transition-all duration-200 flex items-center z-10 ${hoveredMention || hoveringReactionDetails
                                         ? "opacity-0 pointer-events-none translate-y-2"
-                                        : "opacity-0 group-hover:opacity-100 translate-y-2 group-hover:translate-y-0"
+                                        : emojiPickerTarget?.mode === "reaction" &&
+                                            emojiPickerTarget.messageId === String(msg._id)
+                                            ? "opacity-100 translate-y-0"
+                                            : "opacity-0 group-hover:opacity-100 translate-y-2 group-hover:translate-y-0"
                                         }`}
                                 >
                                     <div className="flex items-center bg-gray-800 border border-gray-700 rounded-lg shadow-xl overflow-hidden">
                                         <div className="flex items-center px-1">
-                                            {["👍", "❤️", "🔥", "😂"].map((emoji) => (
+                                            {quickReactionEmojis.map((emoji) => (
                                                 <button
                                                     key={emoji}
+                                                    type="button"
                                                     onClick={() => handleReaction(msg._id, emoji)}
-                                                    className="w-7 h-7 rounded hover:bg-gray-700 flex items-center justify-center text-sm transition-colors"
+                                                    className="w-7 h-7 rounded hover:bg-gray-700 flex items-center justify-center text-sm transition-colors cursor-pointer"
                                                 >
                                                     {emoji}
                                                 </button>
                                             ))}
+                                            <button
+                                                type="button"
+                                                onClick={(e) => openEmojiPicker(String(msg._id), e.currentTarget)}
+                                                className="w-7 h-7 rounded hover:bg-gray-700 text-gray-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                                                title="More emojis"
+                                            >
+                                                <Smile size={14} />
+                                            </button>
                                         </div>
 
                                         <div className="w-px h-4 bg-gray-700 mx-1" />
@@ -2434,6 +2757,9 @@ export default function ChatArea({
         session,
         renderMessageContent,
         handleReaction,
+        openEmojiPicker,
+        quickReactionEmojis,
+        emojiPickerTarget,
         getReactionUsernames,
         handleRetrySend,
         handleDismissFailed,
@@ -2561,7 +2887,26 @@ export default function ChatArea({
     }
 
     return (
-        <div className="flex flex-col h-full bg-gradient-to-br from-gray-950 via-gray-900 to-gray-950">
+        <div
+            onDragEnter={handleDragEnter}
+            onDragOver={handleDragOver}
+            onDragLeave={handleDragLeave}
+            onDrop={handleDropFiles}
+            className="relative flex flex-col h-full bg-gradient-to-br from-gray-950 via-gray-900 to-gray-950"
+        >
+            {isDraggingOver && !isSystemChannel && (
+                <div className="pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-indigo-400/70 bg-gray-950/85 backdrop-blur-md shadow-2xl">
+                    <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl border border-indigo-500/30 bg-indigo-500/15 text-indigo-300">
+                        <Paperclip size={26} />
+                    </div>
+                    <p className="text-base font-semibold text-white">
+                        Drop files to attach
+                    </p>
+                    <p className="mt-1 text-xs text-gray-400">
+                        Images, videos, and documents up to 4 MB
+                    </p>
+                </div>
+            )}
             {/* Header */}
             <div className="relative z-50 flex-shrink-0 px-5 py-4 border-b border-gray-800/50 backdrop-blur-sm bg-gray-900/30">
                 <div className="flex items-center gap-3">
@@ -2827,8 +3172,10 @@ export default function ChatArea({
                         )}
 
                         <textarea
+                            ref={messageInputRef}
                             value={content}
                             onChange={handleTyping}
+                            onPaste={handlePasteMedia}
                             onKeyDown={(e) => {
 
                                 // ===================================
@@ -2916,16 +3263,32 @@ export default function ChatArea({
                             }}
                             placeholder="Type a message..."
                             rows={1}
-                            className="w-full bg-gray-800/50 border border-gray-700 rounded-xl px-4 py-3 pr-12
+                            className="w-full bg-gray-800/50 border border-gray-700 rounded-xl px-4 py-3 pr-20
         text-gray-200 placeholder:text-gray-500 focus:outline-none focus:ring-2 
         focus:ring-indigo-500/50 focus:border-indigo-500/50 transition-all resize-none"
                         />
-                        <button
-                            onClick={() => fileInputRef.current?.click()}
-                            className="absolute right-3 top-3 text-gray-400 hover:text-indigo-400 transition-colors"
-                        >
-                            <Paperclip size={18} />
-                        </button>
+                        <div className="absolute right-3 top-2.5 flex items-center gap-1.5">
+                            <button
+                                type="button"
+                                onClick={(e) => openComposerEmojiPicker(e.currentTarget)}
+                                className={`p-1 rounded-lg transition-colors cursor-pointer ${
+                                    emojiPickerTarget?.mode === "composer"
+                                        ? "text-indigo-400 bg-indigo-500/15"
+                                        : "text-gray-400 hover:text-indigo-400"
+                                }`}
+                                title="Insert emoji"
+                            >
+                                <Smile size={18} />
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => fileInputRef.current?.click()}
+                                className="p-1 rounded-lg text-gray-400 hover:text-indigo-400 transition-colors cursor-pointer"
+                                title="Attach file"
+                            >
+                                <Paperclip size={18} />
+                            </button>
+                        </div>
                     </div>
                     <input
                         type="file"
@@ -2960,6 +3323,21 @@ export default function ChatArea({
             <AnimatePresence>
                 {renderHoveredMentionProfile()}
             </AnimatePresence>
+
+            {emojiPickerTarget && (
+                <EmojiReactionPicker
+                    anchorRect={emojiPickerTarget.anchorRect}
+                    closeOnSelect={emojiPickerTarget.mode === "reaction"}
+                    onSelect={(emoji) => {
+                        if (emojiPickerTarget.mode === "composer") {
+                            insertEmojiAtCursor(emoji);
+                        } else {
+                            void handleReaction(emojiPickerTarget.messageId, emoji);
+                        }
+                    }}
+                    onClose={() => setEmojiPickerTarget(null)}
+                />
+            )}
 
             {/* Task Modal */}
             {showTaskModal && selectedMessage && (
