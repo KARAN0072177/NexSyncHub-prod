@@ -196,6 +196,8 @@ const authProxy = withAuth(
       role !== "super_admin" &&
       pathname !== "/maintenance" &&
       pathname !== "/api/stripe/webhook" &&
+      pathname !== "/api/monitoring/mongodb/health" &&
+      pathname !== "/api/monitoring/mongodb/webhook" &&
       !pathname.startsWith("/api/auth") &&
       pathname !== "/login"
     ) {
@@ -229,6 +231,8 @@ const authProxy = withAuth(
         if (
           pathname.startsWith("/api/auth") ||
           pathname === "/api/stripe/webhook" ||
+          pathname === "/api/monitoring/mongodb/health" ||
+          pathname === "/api/monitoring/mongodb/webhook" ||
           pathname === "/api/platform/public-settings" ||
           pathname === "/login" ||
           pathname === "/register" ||
